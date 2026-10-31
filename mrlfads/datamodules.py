@@ -1,86 +1,85 @@
+"""Multi-area neural data loading for MR-LFADS.
+
+Provides PyTorch Lightning DataModules for session-based neural datasets with
+multi-area structure. Supports train/validation splitting, neuron subselection,
+photostimulation inputs, and flexible session/area configurations.
+
+Core classes:
+    BasicDataModule: Single HDF5 file with random train/val split
+    SessionAreaDataset: Per-session dataset wrapping area-indexed data
+"""
 import os
 import h5py
 import torch
 import numpy as np
 import pytorch_lightning as pl
 
+from torch import Tensor
+from typing import List, Union
 from pytorch_lightning.utilities.combined_loader import CombinedLoader
+from sklearn.model_selection import train_test_split
 from torch.utils.data import DataLoader, Dataset, random_split
 
 import config.paths as path
-from .utils.common_utils import Batch
+from .utils.common_utils import Batch, convert_byte, apply_along_axis, resolve_callable
 
 class BasicDataModule(pl.LightningDataModule):
-    """PyTorch Lightning DataModule for session-based, multi-area neural data.
+    """Load multi-area neural data from a single HDF5 file with random splits.
 
-    This DataModule loads neural datasets stored in HDF5 files and organized
-    by session. Each session contains multiple data arrays corresponding to
-    neural activity, inputs, ground truth signals, metadata, etc.
+    Reads session-based neural datasets organized by brain area, applies train/validation
+    splitting, and supports neuron subselection, batch limiting, and photostimulation inputs.
 
-    Expected HDF5 file structure:
-        File
-        ├── session_index
-        │   ├── hidden_states
-        │   ├── inputs
-        │   ├── message
-        │   ├── ground_truth
-        │   └── info
+    Expected HDF5 structure:
+        File/
+        ├── 0/  (session index)
+        │   ├── area-ALM  (neural data, type="hidden_state")
+        │   ├── area-SC
+        │   ├── inputs-ALM  (optional, type="inputs")
+        │   └── info-*  (metadata, type="info")
+        └── 1/
+            └── ...
+
+    Each area dataset has shape (trials, time, neurons). Missing areas in a session are
+    zero-padded. Returns CombinedLoader dicts keyed by session index.
+
+    Advanced features:
+        - session_area_dict: Specify per-session areas or group sub-areas
+        - info_keys: Generate synthetic metadata from custom functions
+        - ragged_args: Support variable-length trials
+    See tutorials/datamodule_advanced_usage.ipynb for examples.
     """
     
     def __init__(
         self,
         # ----- main parameters ---------------------- #
-        filename,
-        area_names,
-        session_idxs: list = [0],              # index of the session to load from HDF5
-        session_area_dict: dict = None,        # session-area specification, overrides session_idxs
-        time_dim: int = 200,
+        filename,                                  # HDF5 filename (relative to datapath)
+        area_names,                                # List of brain area names
+        session_idxs: list = [0],                  # Session indices to load
+        time_dim: int = 200,                       # Number of time bins per trial (must be ≤ dataset time dimension)
+        datapath: str = path.datapath,             # Base path to data directory
 
         # ----- train / validation specification ----- #
-        batch_size: int = 16,
-        p_split: list = [0.85, 0.15],          # train/validation split
-        train_val_split_seed: int = None,      # for reproducibility
-        batch_lim: int = None,                 # limits maximum total batch number
-        nn_lim: int = None,                    # limits maximum amount of neurons used
-        nn_select: str = "maximum",            # use maximally responsive neurons
-        shuffle: bool = False,                 # shuffle batches before selection
+        batch_size: int = 16,                      # Training batch size per session
+        p_split: list = [0.85, 0.15],              # Train/validation split proportions
+        train_val_split_seed: int = 42,            # Random seed for reproducible splits
+        ragged: bool = False,                      # Enable ragged batch handling (variable-length trials)
+        ragged_args: dict = {},                    # Arguments for ragged batch processing
+
+        # ----- data subsampling --------------------- #
+        val_batch_size_lim: int = None,            # Validation batch size cap (None = entire validation set)
+        batch_lim: int = None,                     # Max trials per session (None = all trials)
+        nn_lim: int = None,                        # Max neurons per area (None = all neurons)
+        nn_select: str = "maximum",                # Neuron selection strategy: 'maximum' (by std) or first-N
+        nn_mask_dict: dict = None,                 # Area → list of neuron indices to exclude
+        session_area_dict: dict = None,            # Override per-session areas or use grouped areas ["Label", "sub1", "sub2"]
 
         # ----- others ------------------------------- #
-        ignore_info: bool = False,             # if True, omits loading metadata (e.g. ground truth)
-        use_input: bool = False,               # whether external input data (e.g. photostimulation) is used
-        input_areas: list = [],                # areas that receive external input data
-        datapath_override: str = None,
-        message_names_override: list = None,
+        ignore_info: bool = False,                 # Skip loading metadata datasets
+        use_photostim: bool = False,               # Load photostim inputs from 'inputs-{area}' datasets
+        photostim_areas: list = [],                # Areas receiving photostim (empty = all areas)
+        info_names_override: list = None,          # Override auto-detected info dataset names
+        info_keys: dict = {},                      # Synthetic metadata via callables: key → {'func': callable, 'kwargs': dict}
     ):
-        """
-        Args:
-            filename: Filename of the HDF5 data file.
-            area_names: List of brain area names to load from the dataset.
-            session_idxs: Indices of the sessions to load from the HDF5 file.
-                Defaults to [0].
-
-            batch_size: Number of samples per batch. Defaults to 16.
-            p_split: Proportions used for train/validation splitting. Defaults to
-                [0.85, 0.15].
-            train_val_split_seed: Random seed used for reproducible train/validation
-                splits. Defaults to None.
-            batch_lim: Optional limit on the total number of batches loaded.
-                Defaults to None.
-            nn_lim: Optional limit on the number of neurons used. Defaults to None.
-            nn_select: Strategy for selecting neurons when `nn_lim` is specified.
-                Defaults to "maximum".
-            shuffle: If True, shuffle batches before selection or truncation.
-                Defaults to False.
-
-            ignore_info: If True, metadata (e.g., ground truth or auxiliary info)
-                is not loaded. Defaults to False.
-            use_input: If True, include photostimulation-related inputs when
-                loading the data. Defaults to False.
-            datapath_override: Optional override for the base data directory.
-                Defaults to None.
-            message_names_override: Optional list of message names to load instead
-                of those defined in the dataset. Defaults to None.
-        """
         super().__init__()
         self.save_hyperparameters()
         
@@ -90,14 +89,13 @@ class BasicDataModule(pl.LightningDataModule):
         self.val_session_datasets = []
         self.val_session_indices = []
         
-        datapath = path.datapath if hps.datapath_override is None else hps.datapath_override
-        filename = os.path.join(datapath, str(hps.filename), "data.h5")
+        filename = os.path.join(hps.datapath, str(hps.filename), "data.h5")
             
         # Overrides for session-area information
         if isinstance(hps.session_area_dict, type(None)):
             hps.session_area_dict = {sidx: hps.area_names for sidx in hps.session_idxs}
         hps.session_idxs = list(hps.session_area_dict.keys())
-            
+
         with h5py.File(filename, 'r') as file:
             
             for session_idx in hps.session_idxs:
@@ -108,43 +106,31 @@ class BasicDataModule(pl.LightningDataModule):
                 for area_name in hps.session_area_dict[session_idx]:
 
                     if isinstance(area_name, str):
-                        dataset_name = f"area-{area_name}"
-                        ds = group[dataset_name]
-                        assert ds.attrs.get("type") == "hidden_state"
-
-                        arr = ds[:]
+                        arr = self._read_area(group, area_name, hps)
                         label_area_name = area_name
 
                     elif isinstance(area_name, list):
-                        arrs = []
-                        for sub_area_name in area_name[1:]:
-                            dataset_name = f"area-{sub_area_name}"
-                            ds = group[dataset_name]
-                            assert ds.attrs.get("type") == "hidden_state"
-
-                            arr = ds[:]
-                            arrs.append(arr)
+                        arrs = [self._read_area(group, sub_area_name, hps)
+                                for sub_area_name in area_name[1:]]
                         arr = np.concatenate(arrs, axis=2)
                         label_area_name = area_name[0]
 
-                    # Shuffle
+                    # Limits
                     batch_dim = len(arr) if not hps.batch_lim else min([hps.batch_lim, len(arr)])
-                    time_dim = arr.shape[1]
-                    if hps.shuffle:
-                        batches = np.array(range(batch_dim))
-                        np.random.shuffle(batches)
-                        arr = arr[batches]
-
-                    # Neuron number limits, get the ones with most fluctuation
-                    self.included_neurons = np.arange(arr.shape[-1]).astype(int)
                     if not hps.nn_lim:
-                        pass
+                        self.included_neurons = np.arange(arr.shape[-1]).astype(int)
                     else:
                         if hps.nn_select == 'maximum':
                             fluctuations = np.std(arr, axis=(0, 1))
                             self.included_neurons = self.included_neurons[np.flip(np.argsort(fluctuations))][:hps.nn_lim]
                         else:
-                            self.included_neurons = self.included_neurons[:hps.nn_lim]
+                            self.included_neurons = self.included_neurons[:hps.nn_lim] # take first nn_lim ones
+
+                    # Apply neuron mask if specified for this area
+                    if hps.nn_mask_dict and label_area_name in hps.nn_mask_dict:
+                        mask_indices = np.array(hps.nn_mask_dict[label_area_name])
+                        # Remove masked neurons from included_neurons
+                        self.included_neurons = np.array([idx for idx in self.included_neurons if idx not in mask_indices])
 
                     # Separate data into batches
                     for bi in range(batch_dim):
@@ -157,16 +143,16 @@ class BasicDataModule(pl.LightningDataModule):
                 missing_areas = [an for an in hps.area_names if an not in hps.session_area_dict[session_idx]]
                 for bi in range(batch_dim):
                     for missing_area in missing_areas:
-                        area_data_dict[bi][missing_area] = np.zeros((time_dim, 0))
+                        area_data_dict[bi][missing_area] = np.zeros((hps.time_dim, 0))
                     
                     # Re-order by area_names
                     area_data_dict[bi] = {an: area_data_dict[bi][an] for an in hps.area_names}
 
                 # Get external inputs
                 ext_input_dict = {}
-                if hps.use_input:
-                    if len(hps.input_areas) == 0: input_areas = hps.area_names
-                    else: input_areas = hps.input_areas
+                if hps.use_photostim:
+                    if len(hps.photostim_areas) == 0: photostim_areas = hps.area_names
+                    else: photostim_areas = hps.photostim_areas
                     
                     for area_name in hps.area_names:
                         dataset_name = f"inputs-{area_name}"
@@ -180,43 +166,71 @@ class BasicDataModule(pl.LightningDataModule):
                             if area_name == hps.area_names[0]:
                                 ext_input_dict[bi] = {}
                                 
-                            if area_name in input_areas:
+                            if area_name in photostim_areas:
                                 temp = arr[bi]
                             else:
                                 temp = np.zeros((hps.time_dim, 1))
                             ext_input_dict[bi][area_name] = temp
 
-                # Get messages, info and ground truth
-                if isinstance(hps.message_names_override, type(None)):
-                    message_names = []
+                # Get metadata
+                if isinstance(hps.info_names_override, type(None)):
+                    info_names = []
                     for dataset_name in group.keys():
                         dataset = group[dataset_name]
                         datatype = dataset.attrs.get("type")
-                        if datatype in ["message", "info", "ground_truth"]:
-                            message_names.append(dataset_name)
+                        if datatype == "info":
+                            info_names.append(dataset_name)
                 else:
-                    message_names = hps.message_names_override
+                    info_names = hps.info_names_override
+                    
+                # Get metadata: trial end time
+                if hps.ragged:
+                    info_names.append( hps.ragged_args['ragged_info_name'] )
 
-                # Append messages and info
+                # Process synthetic metadata from info_keys
+                other_info_strings = {}
+                for info_key, info_values in hps.info_keys.items():
+                    info_process_func = resolve_callable(info_values['func'])
+                    info_kwargs = info_values['kwargs']
+
+                    if isinstance(info_kwargs, type(None)):
+                        info_kwargs = {}
+                    other_info_strings[info_key] = info_process_func(
+                        group,
+                        hps,
+                        **info_kwargs,
+                    )
+                    
+                # Read existing metadata
+                info_arrays = {}
+                if not hps.ignore_info:
+                    for info_name in info_names:
+                        try:
+                            info_arrays[info_name] = group[info_name][:]
+                        except:
+                            print(f"Warning: {info_name} is not imported.")
+
+                # Append metadata
                 info_strings = []
                 for bi in range(batch_dim):
                     info_dict = {"batch": np.zeros((arr.shape[1], 0))} # (time, 0)
                     if not hps.ignore_info:
-                        for message_name in message_names:
-                            try:
-                                item = group[message_name][:][bi]
-                                if not isinstance(item, bytes):
-                                    info_dict[message_name.split("-")[1]] = item
-                                else:
-                                    info_dict[message_name.split("-")[1]] = item.decode('utf-8')
-                            except:
-                                if bi==0:
-                                    print(f"Warning: message {message_name} is not imported.")
+                        for info_name, info_array in info_arrays.items():
+                            if bi >= len(info_array):
+                                continue # trial past the end of this info dataset
+                            item = info_array[bi]
+                            if not isinstance(item, bytes):
+                                info_dict[info_name] = item
+                            else:
+                                info_dict[info_name] = item.decode('utf-8')
+                        # Add synthetic metadata from info_keys
+                        for info_key in hps.info_keys:
+                            info_dict[info_key] = other_info_strings[info_key][bi]
                     info_strings.append(info_dict)
 
                 # Get SessionAreaDataset
                 session_dataset = SessionAreaDataset(area_data_dict, info_strings, ext_input_dict)
-                if hps.train_val_split_seed:
+                if not hps.train_val_split_seed:
                     train_ds, val_ds = random_split(session_dataset, hps.p_split)
                 else:
                     train_ds, val_ds = random_split(
@@ -228,7 +242,19 @@ class BasicDataModule(pl.LightningDataModule):
                 self.val_session_datasets.append(val_ds)
                 self.val_session_indices.append(val_ds.indices)
         
+    def _read_area(self, group, area_name, hps):
+        """Read one area's data, slicing HDF5 dataset at leading dimensions to minimize memory."""
+        ds = group[f"area-{area_name}"]
+        assert ds.attrs.get("type") == "hidden_state"
+        assert hps.time_dim <= ds.shape[1], \
+            f"time_dim ({hps.time_dim}) exceeds dataset time dimension ({ds.shape[1]}) for area {area_name}"
+
+        num_batches = ds.shape[0] if not hps.batch_lim \
+            else min(hps.batch_lim, ds.shape[0])
+        return ds[:num_batches, :hps.time_dim]
+
     def train_dataloader(self, shuffle=True):
+        """Return CombinedLoader with per-session DataLoaders in max_size_cycle mode."""
         dataloaders = {
             i: DataLoader(
                 ds,
@@ -239,12 +265,17 @@ class BasicDataModule(pl.LightningDataModule):
             for i, ds in enumerate(self.train_session_datasets)
         }
         return CombinedLoader(dataloaders, mode="max_size_cycle")
-    
+
     def val_dataloader(self):
+        """Return CombinedLoader for validation with capped batch sizes."""
+        if self.hparams.val_batch_size_lim is None:
+            bs = lambda ds: len(ds)  # Use entire validation set in one batch
+        else:
+            bs = lambda ds: min(len(ds), self.hparams.val_batch_size_lim)
         dataloaders = {
             i: DataLoader(
                 ds,
-                batch_size=len(ds),
+                batch_size=bs(ds),
                 shuffle=False,
             )
             for i, ds in enumerate(self.val_session_datasets)
@@ -252,14 +283,20 @@ class BasicDataModule(pl.LightningDataModule):
         return CombinedLoader(dataloaders, mode="max_size_cycle")
 
 class SessionAreaDataset(Dataset):
+    """Single-session dataset wrapping area-indexed neural data.
+
+    Returns (Batch, info_dict) tuples where Batch contains encod_data and ext_input dicts.
+    """
+
     def __init__(
         self,
-        data_dict: dict, # batch index --> area_name --> tensor of shape (time, num neurons)
-        info_list: list, # shape (batch, *)
+        data_dict: dict,                       # trial_idx → area_name → (time, neurons) array
+        info_list: list,                       # Per-trial metadata dicts
         hps: dict,
-        ext_input_dict: dict = {},
+        ext_input_dict: dict = {},             # trial_idx → area_name → (time, inputs) array
         session_idx: int = 0,
     ):
+        """Initialize SessionAreaDataset."""
         self.hps = hps
         self.session_idx = session_idx
         
@@ -279,12 +316,15 @@ class SessionAreaDataset(Dataset):
             self.ext_input_gen = lambda idx: self.empty_dict
         
     def __getitem__(self, idx):
+        """Return (Batch, info_dict) for trial idx."""
         return Batch(
                     encod_data=self.data_list[idx],
                     ext_input=self.ext_input_gen(idx),
                 ), self.info_list[idx]
-    
-    def __len__(self): return len(self.data_list)
+
+    def __len__(self):
+        """Number of trials in this session."""
+        return len(self.data_list)
     
 def sample_and_split(
     filepath: str,
@@ -292,19 +332,7 @@ def sample_and_split(
     area_names: list,
     sess_dict: dict,
 ):
-    """Split an HDF5 dataset into sessions and subsample batches/neurons.
-
-    Reads an existing HDF5 dataset, creates multiple sessions according to
-    `sess_dict`, and writes the resulting dataset to `newfilepath`.
-
-    Args:
-        filepath: Path to the source HDF5 (.h5) file.
-        newfilepath: Path to the output HDF5 (.h5) file to write.
-        area_names: Names of brain areas to include.
-        sess_dict: Mapping from session identifier to selection indices.
-            Each value must be a two-element sequence:
-            (batch_indices_to_keep, neuron_indices_to_keep).
-    """
+    """Create multi-session HDF5 by subsampling trials and neurons from single-session file."""
     # Create folder and copy everything
     shutil.copytree(os.path.dirname(filepath), os.path.dirname(newfilepath), dirs_exist_ok=True)
     

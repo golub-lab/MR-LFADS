@@ -1,26 +1,39 @@
+"""
+Multi-Regional Latent Factor Analysis via Dynamical Systems (MR-LFADS).
+
+This module implements MR-LFADS, a sequential autoencoder for jointly modeling
+neural population activity from multiple brain regions, as well as communication
+between the regions.
+
+Architecture:
+- MRLFADS: Coordinates multiple SRLFADS instances with inter-regional communication
+  - SRLFADS (per region): Readin → Encoder → Decoder → Readout
+    - Readin: Session-specific input embedding
+    - Encoder: Initial condition (IC) and controller input (CI) inference
+    - Decoder: Controller RNN → Generator RNN → Factor projection
+    - Readout: Session-specific neural activity reconstruction
+  - Communicator: Inter-regional message passing between areas
+
+Reference:
+    https://openreview.net/forum?id=O14GjxDAt3
+"""
+import os
 import torch
 import numpy as np
 import pytorch_lightning as pl
 from torch import nn
+from typing import Dict, List, Tuple
+
+import config.paths as path
 from .blocks.encoder import SREncoder, BiEncoder
 from .blocks.decoder import SRDecoder
 from .blocks.communicator import Communicator
 from .blocks.globalvars import EmptyGlobalVar
 from .blocks.processors import CommunicatorProcessor, DecoderProcessor, ReadoutProcessor
-from .utils.common_utils import Batch, SaveVariables, HoldoutNeuron, HParams, pad_by_index, deep_clone_tensors, det
-from .utils.torch_utils import MLPBase, EMAMetric
-
-# If TensorCores are available
-torch.set_float32_matmul_precision('high')
+from .utils.common_utils import Batch, SaveVariables, HoldoutNeuron, get_insert_func, HParams, pad_by_index, deep_clone_tensors, CoordinatedDropout
+from .utils.torch_utils import MLPBase, EMAMetric, det
 
 class MRLFADS(pl.LightningModule):
-    """
-    Multi-Regional Latent Factor Analysis via Dynamical Systems (MRLFADS).
-    
-    This module implements the MRLFADS model, a sequential autoencoder
-    framework for jointly modeling neural population activity recorded
-    from multiple brain regions. 
-    """
     def __init__(
         self,
         # ----- main parameters ---------------------- #
@@ -30,24 +43,27 @@ class MRLFADS(pl.LightningModule):
         ic_enc_seq_len: int,                                  # sequence length for i.c. encoder
         
         # ----- regularization parameters ------------ #
+        # `start_epoch` determines when the penalty begins to apply
+        # `increase_epoch` determines the amount of epoch it takes for the penalty to ramp up to max value
+        # `scale` determines the penalty max value
         l2_start_epoch: int,
         l2_increase_epoch: int,
         l2_scale: float,
         kl_start_epoch_co: int,
         kl_increase_epoch_co: int,
+        kl_co_scale: float,
         kl_start_epoch_com: int,
         kl_increase_epoch_com: int,
-        kl_ic_scale: float,
-        kl_co_scale: float,
         kl_com_scale: float,
+        kl_ic_scale: float,                                   # shares same ramp schedule as kl_co
         
-        kl_co_scale_init: float = 0.0,
-        kl_start_epoch_gv: int = 0,
+        kl_co_scale_init: float = 0.0,                        # kl_co starts at this value
+        kl_start_epoch_gv: int = 0,                           # for global module (optional)
         kl_increase_epoch_gv: int = 1,
         kl_gv_scale: float = 0.0,
         
         # ----- learning rate related parameters ----- #
-        lr_scheduler_type: str = 'ReduceLROnPlateau',
+        lr_scheduler_type: str = 'ReduceLROnPlateau',         # deprecated, only default supported
         lr_init: float = 4.0e-3,
         lr_stop: float = 1.0e-5,
         lr_decay: float = 0.95,
@@ -55,82 +71,50 @@ class MRLFADS(pl.LightningModule):
         lr_adam_beta1: float = 0.9,
         lr_adam_beta2: float = 0.99,
         lr_adam_epsilon: float = 1.0e-8,
+        lr_pct_start: float = 0.2,
         weight_decay: float = 0.0,
         
+        # ----- global modules ----------------------- #
+        global_area = None,
+        global_encoder = None,
+        
         # ----- misc parameters ---------------------- #
+        # Train/validation parameters
         dropout_rate: float = 0.3,
+        cd_rate: float = None,                                # coordinated dropout
         cell_clip: float = 5.0,
         hn_indices: dict = {},                                # holdout neuron indices
-        kl_com_scale_override: dict = {},                     # kl_com specifications
-        global_area = None,
         detach_hn = True,
-        compile_communicator = True,
-        compile_decoder = True,
-        compile_readout = True,
+        do_compile: bool = True,                              # use torch.compile
+        save_full_output: bool = False,                       # save readout prediction for all sessions
+        
+        # Overrides
+        kl_com_scale_override: dict = {},                     # kl_com specifications
+        
+        # Alternative model architecture types
+        multi_session_comm_type: str = 'zero_pad',            # 'zero_pad', 'no_pad_detach', 'no_pad_no_detach'
+        model_type: str = 'rate',
+        
+        # For ragged sequences
+        ragged: bool = False,
+        ragged_args: dict = {},
     ):
-        """
-        Args:
-            areas_params: A dictionary where keys are area names and values are dictionaries of 
-                area-specific parameters (e.g., number of neurons, readin/readout modules, priors, etc.).
-            num_other_areas: The number of other areas (total areas - 1) used for communication.
-            seq_len: The length of the input data sequences (trial duration).
-            ic_enc_seq_len: The number of time steps used to infer the initial condition. 
-                Must be greater than zero.
-
-            l2_start_epoch: The epoch at which to start applying L2 regularization.
-            l2_increase_epoch: The number of epochs over which to increase L2 regularization to its 
-                full value.
-            l2_scale: The coefficient of the L2 regularization term.
-
-            kl_start_epoch_co: The epoch at which to start applying KL regularization for inferred inputs.
-            kl_increase_epoch_co: The number of epochs over which to increase KL regularization for 
-                inferred inputs to its full value.
-            kl_start_epoch_com: The epoch at which to start applying KL regularization for communication 
-                messages.
-            kl_increase_epoch_com: The number of epochs over which to increase KL regularization for 
-                communication messages to its full value.
-            kl_ic_scale: The coefficient of the KL regularization term for initial condition latents.
-            kl_co_scale: The coefficient of the KL regularization term for inferred inputs.
-            kl_com_scale: The coefficient of the KL regularization term for communication messages.
-            
-            kl_co_scale_init: The initial coefficient of the KL regularization term for inferred inputs at the start of training (before ramping up).
-            kl_start_epoch_gv: The epoch at which to start applying KL regularization for global variables.
-            kl_increase_epoch_gv: The number of epochs over which to increase KL regularization for global variables to its full value.
-            kl_gv_scale: The coefficient of the KL regularization term for global variables.
-            
-            lr_scheduler_type: The type of learning rate scheduler to use (currently, only 
-                'ReduceLROnPlateau' is supported).
-            lr_init: The initial learning rate for the optimizer.
-            lr_stop: The minimum learning rate for the 'ReduceLROnPlateau' scheduler.
-            lr_decay: The factor by which to reduce the learning rate for the 'ReduceLROnPlateau' 
-                scheduler.
-            lr_patience: The number of epochs with no improvement after which to reduce the learning rate 
-                for the 'ReduceLROnPlateau' scheduler.
-            lr_adam_beta1: The beta1 parameter for the Adam optimizer.
-            lr_adam_beta2: The beta2 parameter for the Adam optimizer.
-            lr_adam_epsilon: The epsilon parameter for the Adam optimizer.
-            weight_decay: The weight decay (L2 regularization) parameter for the optimizer.
-
-            dropout_rate: The dropout rate to use in the model.
-            cell_clip: The value to which to clip the hidden states of RNN cells.
-
-            hn_indices: A dictionary specifying the indices of heldout neurons for each area and session.
-            kl_com_scale_override: A dictionary specifying any overrides for the KL divergence weight for 
-                communication messages, keyed by area name.
-            global_area: An optional module defining the global area. If None, a placeholder empty global area 
-                will be used.
-            detach_hn: Whether to detach the factor states when computing heldout neuron predictions 
-                (to prevent gradients from flowing through them).
-        """
+        """Initialize the MR-LFADS model with multi-regional configuration."""
         super().__init__()
         
         # ----- Hyperparameters -------------- #
-        
         self.save_hyperparameters(
-            ignore = ["global_area"]
+            ignore = [
+                "global_area", "global_encoder", "kl_gv_scale", 
+                "do_compile", "save_full_output", "ragged_args",
+            ]
         )
         hps = self.hparams  
         self.fit_metric = EMAMetric(momentum=0.3) 
+        hps.kl_gv_scale = kl_gv_scale
+        self.do_compile = do_compile
+        self.save_full_output = save_full_output
+        hps.ragged_args = ragged_args
 
         # ----- Other Setups ----------------- #
         
@@ -142,75 +126,108 @@ class MRLFADS(pl.LightningModule):
         # Build all the areas (SR-LFADS)
         self.area_names = list(areas_params.keys())
         self._build_areas(areas_params)
+        
+        # Build global encoder (defaults to None)
+        # Has to be after SR-LFADS build
+        if not isinstance(global_encoder, type(None)):
+            self.global_encoder = global_encoder
+        else:
+            self.global_encoder = None
             
         # Build heldout validation for pre- and post-processing
         self.holdout = HoldoutNeuron(self.hparams)
+        # Build coordinated dropout
+        self.coor_dropout = CoordinatedDropout(self.hparams)
         
-        # Build parallel processors (for faster training)
-        def _compile(module, use_compile):
-            if not use_compile:
-                return module
-            return torch.compile(
-                module,
-                mode="default",
-                fullgraph=False,
-            )
-        
-        cprocessor = CommunicatorProcessor(self.areas)
-        self.cprocessor = _compile(cprocessor, hps.compile_communicator)
-        dprocessor = DecoderProcessor(self.areas)
-        self.dprocessor = _compile(dprocessor, hps.compile_decoder)
-        rprocessor = ReadoutProcessor(self.areas)
-        self.rprocessor = _compile(rprocessor, hps.compile_readout)
+        # Build parallel processors
+        self._build_processors(self.do_compile)
 
     def forward(
         self,
         batch: dict,
         sample: bool = False,
     ):
+        """
+        Notes for time indexing:
+            Decoding step: f_{t-1, o} → u_{t, s} + m_{t, s} → f_{t, s} → r_{t, s}
+        """
         hps = self.hparams
         
         # ----- Initial Setups --------------- #
         # Calculate total batch_size
         sessions = sorted(batch.keys())
-        batch_sizes = [batch[s].encod_data[self.area_names[0]].size(0) for s in sessions]
+        batch_sizes = [batch[s].encod_data[ list(batch[s].encod_data.keys())[0] ].size(0) for s in sessions]
         batch_size = sum(batch_sizes)
         self._build_save_var(batch_sizes)
         
-        # Concat external inputs
+        # Concatenate external inputs
         ext_inputs = []
         for ia, (area_name, area) in enumerate(self.areas.items()):
             ahps = area.hparams
-            ext_input = torch.cat([batch[s].ext_input[area_name] for s in sessions])
+            
+            temp = []
+            for s in sessions:
+                if area_name in batch[s].ext_input.keys():
+                    temp.append(batch[s].ext_input[area_name])
+                else:
+                    temp.append(torch.zeros(batch_sizes[s], hps.seq_len, 0, device=self.device))
+                
+            ext_input = torch.cat(temp)
             ext_inputs.append(ext_input.float())
         ext_inputs = tuple(ext_inputs)
         
+        # Build area data dict first (before global encoder)
+        area_data_dict = {} # store data processed by readin
+        for ia, (area_name, area) in enumerate(self.areas.items()):
+            ahps = area.hparams
+            data = torch.cat([area.readin[s](batch[s].encod_data[area_name].float()) for s in sessions])
+            area_data_dict[area_name] = data
+        
+        # Build global encoder
+        if self.global_encoder:
+            self.global_encoder.build(
+                area_data_dict,
+                hps,
+                {an: area.ic_prior for an, area in self.areas.items()}
+            )
+            
+        # Mask held-out neurons
+        if hps.model_type == 'rate':
+            mask_hn = (len(hps.hn_indices) > 0)
+        else:
+            mask_hn = False
+        
         # ----- Run ENCODE ------------------- #
         emission_states = []
-        area_data_dict = {} # store data after readin
         for ia, (area_name, area) in enumerate(self.areas.items()):
             
             ahps = area.hparams
+            encoder = area.encoder if area.encoder else self.global_encoder
             
             # readin --> encoder --> icsampler (controller, generator and factors)
-            data = torch.cat([area.readin[s](batch[s].encod_data[area_name].float()) for s in sessions])
-            area_data_dict[area_name] = data
-            (ic_params, ci), (con_init, gen_init, factor_init) = area.encoder(
-                data.float(), sample=sample
+            data = area_data_dict[area_name]
+            (ic_params, ci), (con_init, gen_init, factor_init) = encoder(
+                data.float(), sample=sample, area_name=area_name,
             )
-            factor_init_split = torch.split(factor_init, batch_sizes)
-            rates_init = [area.readout[s](factor_init_split[s]) for s in sessions]
+            rates_init = {s: area.readout[s](factor_init) for s in sessions}
             
             # Save the results
             state = torch.cat([torch.tile(con_init, (batch_size, 1)), gen_init, factor_init], dim=1)
             self.save_var[area_name].states[:,0,:] = state # this causes state to have +1 length
-            self.save_var[area_name].inputs[..., :area.hparams.ci_enc_dim] = ci
+            self.save_var[area_name].inputs[..., :area.hparams.ci_dim] = ci
             self.save_var[area_name].ic_params = ic_params
             
             # Save <...> as emission according to model type
-            rates_init = pad_by_index(rates_init, area.hparams.num_neurons, area.output_dist.n_params)
-            emission_states.append( rates_init )
-                
+            rates_init = self._build_emission_states(rates_init, area, batch_sizes, sessions)
+            if hps.model_type == 'rate':
+                emission_states.append( rates_init )
+            elif hps.model_type == 'factor':
+                emission_states.append( factor_init )
+            elif hps.model_type == 'generator':
+                emission_states.append( gen_init )
+            else:
+                raise ValueError()
+            
         self.global_area.build(
             self.current_info,
             self.current_batch,
@@ -221,6 +238,16 @@ class MRLFADS(pl.LightningModule):
         # ----- Run DECODE ------------------- #
         for t in range(hps.seq_len - hps.ic_enc_seq_len):
             
+            # ----- Global signals -------------- # 
+            # Global area input
+            gv_params, gv_samp = self.global_area(
+                t + hps.ic_enc_seq_len, # time is adjusted here
+                sample=sample,
+                emission_states=emission_states,
+            )
+            for ia, area_name in enumerate(self.area_names):
+                self.save_var[area_name].gv_params[:,t,:] = gv_params
+            
             # ----- Communicator ----------------- # 
             # Build noise for communicator sampling
             com_noise = []
@@ -230,33 +257,31 @@ class MRLFADS(pl.LightningModule):
                 com_noise.append(eps)
             
             # Communicator step (parallel)
+            com_kwargs = {'batch_sizes': batch_sizes}
+            if gv_samp.shape[-1] > 0: com_kwargs.update({'gv_samp': gv_samp, 't': t})
+
             com_outputs, com_params = self.cprocessor(
                 emission_states,
                 sample=sample,
-                mask_hn=(len(self.hparams.hn_indices) > 0),
+                mask_hn=mask_hn,
                 com_noise = tuple(com_noise),
+                **com_kwargs,
             )
             
             # Store communicator outputs for all areas
             for ia, area_name in enumerate(self.area_names):
                 ahps = self.areas[area_name].hparams
                 if com_outputs[ia] is not None:
-                    self.save_var[area_name].inputs[:, t, ahps.ci_enc_dim: ahps.ci_enc_dim + ahps.com_dim * ahps.num_other_areas] = com_outputs[ia]
+                    self.save_var[area_name].inputs[:, t, ahps.ci_dim: ahps.ci_dim + ahps.com_dim * ahps.num_other_areas] = com_outputs[ia]
                     self.save_var[area_name].com_params[:, t, :] = com_params[ia]
                
             # ----- External Inputs -------------- # 
-            # Global area input
-            gv_params, gv_samp = self.global_area(
-                t + hps.ic_enc_seq_len, # time is adjusted here
-                sample=sample,
-                emission_states=emission_states,
-            )
-            
-            # Manual + global external input (sequential)
+            # Manual input (sequential)
             ext_inputs_dict = {}
             for ia, area_name in enumerate(self.area_names):
-                ext_input = torch.cat([ext_inputs[ia][:, t], gv_samp], dim=-1)
-                self.save_var[area_name].gv_params[:,t,:] = gv_params
+                
+                # Modify so that ext_input accounts for hps.ic_enc_seq_len
+                ext_input = ext_inputs[ia][:, hps.ic_enc_seq_len + t]
                 self.save_var[area_name].ext_inputs[:,t,:] = ext_input.detach()
                 ext_inputs_dict[area_name] = ext_input
                 
@@ -267,8 +292,8 @@ class MRLFADS(pl.LightningModule):
 
             for area_name in self.area_names:
                 ahps = self.areas[area_name].hparams
-                states = self.save_var[area_name].states[:, t, :]
-                inputs = self.save_var[area_name].inputs[:, t, :]
+                states = self.save_var[area_name].states[:, t, :].clone()
+                inputs = self.save_var[area_name].inputs[:, t, :].clone()
                 ext_input = ext_inputs_dict[area_name]
                 inputs = torch.cat([inputs, ext_input], dim=1)
 
@@ -309,13 +334,28 @@ class MRLFADS(pl.LightningModule):
             emission_states = []
             for ia, (area_name, area) in enumerate(self.areas.items()):
                 ahps = self.areas[area_name].hparams
-                rates_cat = []
+                rates_cat_dict = {}
                 for s in sessions:
                     self.outputs[area_name][s][:, t, :] = outputs_tuple[ia][s]
-                    rates_cat.append( outputs_tuple[ia][s] )
+                    full_rates = area.readout[s](new_states[ia][..., -ahps.fac_dim:]) # output using readout for session s for all trials
+                    rates_cat_dict[s] = full_rates
+                    # full_rates itself is needed either way (it feeds
+                    # _build_emission_states below), but retaining it for every
+                    # session is only useful to cross-session analyses, so it is
+                    # gated on save_full_output. See _build_save_var.
+                    if self.save_full_output:
+                        self.full_outputs[area_name][s][:, t, :] = full_rates.clone().detach()
 
                 # Append to emission for next timestep
-                rates_cat = pad_by_index(rates_cat, area.hparams.num_neurons, area.output_dist.n_params)
+                if hps.model_type == 'rate':
+                    rates_cat = self._build_emission_states(rates_cat_dict, area, batch_sizes, sessions)
+                elif hps.model_type == 'factor':
+                    rates_cat = new_states[ia][..., -ahps.fac_dim:]
+                elif hps.model_type == 'generator':
+                    rates_cat = new_states[ia][..., ahps.con_dim:-ahps.fac_dim]
+                else:
+                    raise ValueError()
+                    
                 emission_states.append( rates_cat )
             
             emission_states = tuple(emission_states)
@@ -333,17 +373,19 @@ class MRLFADS(pl.LightningModule):
                                 factor_state_split[s].clone().detach()
                             )
                         else:
-                            preds = self.areas[area_name].predictor[s](factor_state_split[s])
+                            preds = self.areas[area_name].predictor[s](factor_state_split[s].clone())
                         self.preds[area_name][s][:, t, :] = preds
                 
         return self.outputs
 
     def _shared_step(self, batch, batch_idx, step_type):
+        """Run preprocessing, forward pass, loss computation, and logging for train/val/predict."""
         
         hps = self.hparams
         num_areas = len(self.areas)
 
-        # ----- Heldout Neurons -------- #
+        # ----- Preprocessing steps -------- #
+        # store data
         sessions = sorted(batch.keys())
         self.current_info = {s: b[1] for s, b in batch.items()} 
         batch = {s: b[0] for s, b in batch.items()} # ignore info, only data is relevant
@@ -355,12 +397,17 @@ class MRLFADS(pl.LightningModule):
             for s in sessions
         } # stores data before heldout neurons are masked
         
-        batch = {s: self.holdout.mask_data(batch[s], s) for s in sessions}
-        batch_sizes = [batch[s].encod_data[self.area_names[0]].size(0) for s in sessions]
+        # holdout neuron, cd masking
+        mfuncs =  [self.holdout.mask_data]
+        if step_type == 'train': mfuncs += [self.coor_dropout.mask_data]
+        batch = {s: self._mask_functions(batch[s], s, funcs=mfuncs) for s in sessions}
+        
+        # batch size calculation
+        batch_sizes = [batch[s].encod_data[ list(batch[s].encod_data.keys())[0] ].size(0) for s in sessions]
         self.batch_size = batch_size = sum(batch_sizes)
         self.current_batch = batch
         
-        # ----- Forward pass ----------------- #
+        # ----- Forward pass ----------------- # 
         self.forward(
             batch,
             sample = (step_type == "train"),
@@ -375,7 +422,12 @@ class MRLFADS(pl.LightningModule):
         
         # Calculate all losses
         mr_loss, mr_recon, mr_hn_loss = 0, 0, 0
-        mr_l2, mr_kl_u, mr_kl_m, mr_kl_g, mr_r2 = 0, 0, 0, 0, 0
+        mr_kl_u, mr_kl_m, mr_kl_g, mr_r2 = 0, 0, 0, 0
+        
+        if self.global_encoder:
+            mr_l2 = self.global_encoder.l2(hps.l2_scale)
+        else:
+            mr_l2 = 0
         
         for area_name, area in self.areas.items():
             
@@ -384,17 +436,27 @@ class MRLFADS(pl.LightningModule):
             # ===== Reconstruction Loss ========== #
             rates_split = self.outputs[area_name]
             recon_all = [area.output_dist(
-                    batch[s].encod_data[area_name][:,hps.ic_enc_seq_len:],
+                    self.raw_batch[s].encod_data[area_name][:,hps.ic_enc_seq_len:],
                     rates_split[s]
                 )
                 for s in sessions
             ]
-            recon_all = [self.holdout.mask_holdout(
+            # holdout neuron, cd masking
+            mfuncs = [self.coor_dropout.mask_loss] if step_type == 'train' else []
+            mfuncs += [self.holdout.mask_holdout]
+            recon_all = [self._mask_functions(
                 recon_all[s],
                 area_name,
                 s,
+                funcs=mfuncs,
             )
             for s in sessions]
+            
+            # Handle ragged batches
+            if hps.ragged:
+                for s in sessions:
+                    trial_lens = self.current_info[s][hps.ragged_args['ragged_info_name']]
+                    recon_all[s] = self._mask_ragged_batches(recon_all[s], trial_lens)
             
             recon_all = [torch.sum(ra, dim=(1, 2)) for ra in recon_all] # uses sum except batch dim
             sess_recon = [ra.mean() for ra in recon_all]
@@ -409,6 +471,13 @@ class MRLFADS(pl.LightningModule):
                     area.output_dist,
                     s)
                 for s in sessions]
+                
+                # Handle ragged batches
+                if hps.ragged:
+                    for s in sessions:
+                        trial_lens = self.current_info[s][hps.ragged_args['ragged_info_name']]
+                        hn_loss[s] = self._mask_ragged_batches(hn_loss[s], trial_lens)
+                
                 hn_loss = [torch.sum(hnl, dim=(1, 2)) for hnl in hn_loss] # uses sum, not mean (except batch dim)
                 hn_loss= [hnl.mean() for hnl in hn_loss]
                 hn_loss = torch.mean(torch.stack(hn_loss))
@@ -419,7 +488,7 @@ class MRLFADS(pl.LightningModule):
             
             # ===== R-Square ===================== #
             r2_all = [area.output_dist.pseudo_r2(
-                    batch[s].encod_data[area_name][:,hps.ic_enc_seq_len:],
+                    self.raw_batch[s].encod_data[area_name][:,hps.ic_enc_seq_len:],
                     rates_split[s])
                 for s in sessions
             ]
@@ -430,33 +499,76 @@ class MRLFADS(pl.LightningModule):
             mr_l2 += l2
             
             # ===== KL Loss ====================== #
+            # Initial condition
             ic_mean, ic_std = torch.split(self.save_var[area_name].ic_params, area.hparams.ic_dim, dim=1)
             ic_kl = area.ic_prior(ic_mean, ic_std) * area.hparams.kl_ic_scale
-            
+
             u_kl = ic_kl
+            
+            # Handle ragged batches by appending trial_lens
+            if hps.ragged:
+                trial_lens = []
+                for s in sessions:
+                    trial_lens += self.current_info[s][hps.ragged_args['ragged_info_name']]
+
+            # Inferred inputs
             if area.hparams.use_con:
                 co_mean, co_std = torch.split(self.save_var[area_name].co_params, area.hparams.co_dim, dim=2)
-                co_kl = area.co_prior(co_mean, co_std) * area.hparams.kl_co_scale
+                # Handle ragged batches
+                if not hps.ragged:
+                    co_kl = area.co_prior(co_mean, co_std)
+                else:
+                    co_kl = area.co_prior.kl_divergence_by_component(co_mean, co_std, area.hparams.co_dim, tpe="all")[0] # list of one element, which has shape (batch, time)
+                    co_kl = self._mask_ragged_batches(co_kl, trial_lens)
+                    co_kl = co_kl.sum() / co_kl.shape[0]
+
+                co_kl = co_kl * area.hparams.kl_co_scale
                 u_kl = u_kl + co_kl
             else:
                 co_kl = 0
             mr_kl_u += u_kl
-            
+
             if hps.num_other_areas > 0:
                 com_mean, com_std = torch.split(self.save_var[area_name].com_params, area.hparams.com_dim * (num_areas-1), dim=2)
+
                 if hps.kl_com_scale_override == {}:
-                    com_kl = area.com_prior(com_mean, com_std) * area.hparams.kl_com_scale
+                    
+                    # Handle ragged baches
+                    if not hps.ragged:
+                        com_kl = area.com_prior(com_mean, com_std)
+                    else:
+                        com_kl = area.com_prior.kl_divergence_by_component(
+                            com_mean, com_std, 
+                            area.hparams.com_dim * (num_areas-1), 
+                            tpe="all"
+                        )[0]  
+                        com_kl = self._mask_ragged_batches(com_kl, trial_lens)
+                        com_kl = com_kl.sum() / com_kl.shape[0]
+
+                    com_kl = com_kl * area.hparams.kl_com_scale
                     mr_kl_m += com_kl
+
                 else:
+                    raise NotImplementedError()
                     com_kl = area.com_prior.kl_divergence_by_component(com_mean, com_std, 1, tpe="seq")
-                
+
             else:
                 com_kl = 0
-            
+
             # Global area, only include if it is variational
             if self.global_area.variational:
                 gv_mean, gv_std = torch.split(self.save_var[area_name].gv_params, area.hparams.gv_dim, dim=2)
-                gv_kl = self.global_area.gv_prior(gv_mean, gv_std) * hps.kl_gv_scale
+                scale = torch.as_tensor(hps.kl_gv_scale, device=gv_mean.device, dtype=gv_mean.dtype)
+
+                if not hps.ragged:
+                    gv_kl = self.global_area.gv_prior(gv_mean, gv_std) * scale
+                    gv_kl = torch.sum(gv_kl)
+                else: 
+                    raise NotImplementedError() # this implementation could be in conflict with list-like gv_kl
+                    gv_kl = self.global_area.gv_prior.kl_divergence_by_component(gv_mean, gv_std, self.global_area.hparams.gv_dim, tpe="all")[0]
+                    gv_kl = self._mask_ragged_batches(gv_kl, trial_lens)
+                    gv_kl = (gv_kl.sum() / gv_kl.shape[0]) * scale
+
             else:
                 gv_kl = 0
             mr_kl_g += gv_kl
@@ -511,10 +623,12 @@ class MRLFADS(pl.LightningModule):
             metrics.update(
                 {
                     "valid/recon_ema": self.fit_metric,
-                    "hp_metric": recon,
+                    "hp_metric": mr_recon,
                     "cur_epoch": float(self.current_epoch),
                 }
             )
+            for area in self.areas.values():
+                area.run_timed_func(self.current_epoch)
             
         if step_type != "predict":
             self.log_dict(
@@ -530,14 +644,17 @@ class MRLFADS(pl.LightningModule):
 
     def training_step(self, batch, batch_idx):
         return self._shared_step(batch, batch_idx, "train")
-        
+
     def validation_step(self, batch, batch_idx):
+        """Validation step wrapper."""
         return self._shared_step(batch, batch_idx, "valid")
-        
+
     def predict_step(self, batch, batch_idx, sample=False):
+        """Prediction step wrapper."""
         return self._shared_step(batch, batch_idx, "predict")
     
     def configure_optimizers(self):
+        """Configure AdamW optimizer and learning rate scheduler."""
         hps = self.hparams
         
         # Create an optimizer
@@ -550,18 +667,15 @@ class MRLFADS(pl.LightningModule):
         )
         
         # Create a scheduler to reduce the learning rate over time
-        if hps.lr_scheduler_type == 'ReduceLROnPlateau':
-            scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
-                optimizer=optimizer,
-                mode="min",
-                factor=hps.lr_decay,
-                patience=hps.lr_patience,
-                threshold=0.0,
-                min_lr=hps.lr_stop,
-                verbose=True,
-            )
-        else:
-            raise NotImplementedError(f"Unsupported lr_scheduler_type: {hps.lr_scheduler_type}")
+        scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+            optimizer=optimizer,
+            mode="min",
+            factor=hps.lr_decay,
+            patience=hps.lr_patience,
+            threshold=0.0,
+            min_lr=hps.lr_stop,
+            verbose=True,
+        )
         
         return {
             "optimizer": optimizer,
@@ -570,6 +684,7 @@ class MRLFADS(pl.LightningModule):
         }
 
     def _build_areas(self, areas_params):
+        """Build all SRLFADS instances for each brain area."""
         # MR hyperparameters to copy into SR hyperparameters
         hps = self.hparams
         hps_to_copy = ["seq_len", "ic_enc_seq_len","num_other_areas", "hn_indices", 
@@ -577,7 +692,7 @@ class MRLFADS(pl.LightningModule):
         mr_hps_dict = {key: self.hparams[key] for key in hps_to_copy}
         
         # Other area specific hyperparameters to copy into SR-LFADS hyperparameters
-        other_area_hps = ['ci_enc_dim', 'data_dim', 'num_neurons']
+        other_area_hps = ['data_dim', 'num_neurons'] 
         other_area_hps_dict = {
             area_name: {k: area_kwargs[k] for k in other_area_hps}
             for area_name, area_kwargs in areas_params.items()
@@ -585,7 +700,15 @@ class MRLFADS(pl.LightningModule):
         mr_hps_dict.update({"other_area_hps_dict": other_area_hps_dict})
         
         # Get total factor dimension for communication
-        total_ems_dim_dict = {area_name: sum(area_kwargs["num_neurons"].values()) for area_name, area_kwargs in areas_params.items()}
+        if hps.model_type == 'rate':
+            total_ems_dim_dict = {area_name: sum(area_kwargs["num_neurons"].values()) for area_name, area_kwargs in areas_params.items()}
+        elif hps.model_type == 'factor':
+            total_ems_dim_dict = {area_name: area_kwargs["fac_dim"] for area_name, area_kwargs in areas_params.items()}
+        elif hps.model_type == 'generator':
+            total_ems_dim_dict = {area_name: area_kwargs["gen_dim"] for area_name, area_kwargs in areas_params.items()}
+        else:
+            raise ValueError()
+            
         mr_hps_dict.update({"total_ems_dim_dict": total_ems_dim_dict,
                             "area_names": self.area_names})
         
@@ -596,9 +719,11 @@ class MRLFADS(pl.LightningModule):
             self.areas[area_name] = SRLFADS(area_name, **area_kwargs)
             
     def _build_save_var(self, batch_sizes):
+        """Allocate buffers for saving states, inputs, parameters, and outputs during forward pass."""
         self.save_var = {}
         self.outputs = {}
         self.preds = {}
+        self.full_outputs = {}
         
         batch_size = sum(batch_sizes)
         target_len = self.hparams.seq_len - self.hparams.ic_enc_seq_len
@@ -609,8 +734,8 @@ class MRLFADS(pl.LightningModule):
             self.save_var[area_name] = SaveVariables(
                 # states has 1 extra time in the beginning
                 states = torch.empty(batch_size, target_len+1, ahps.con_dim + ahps.gen_dim + ahps.fac_dim, device=self.device),
-                inputs = torch.empty(batch_size, target_len, ahps.ci_enc_dim + ahps.com_dim * num_other_areas + ahps.co_dim, device=self.device),
-                ext_inputs = torch.empty(batch_size, target_len, ahps.ext_input_dim + ahps.gv_dim, device=self.device),
+                inputs = torch.empty(batch_size, target_len, ahps.ci_dim + ahps.com_dim * num_other_areas + ahps.co_dim, device=self.device),
+                ext_inputs = torch.empty(batch_size, target_len, ahps.ext_input_dim, device=self.device),
                 ic_params = torch.empty(batch_size, 2 * ahps.ic_dim, device=self.device),
                 co_params = torch.empty(batch_size, target_len, 2 * ahps.co_dim, device=self.device),
                 com_params = torch.empty(batch_size, target_len, 2 * ahps.com_dim * num_other_areas, device=self.device),  
@@ -629,12 +754,120 @@ class MRLFADS(pl.LightningModule):
                     self.preds[area_name].append(
                     torch.empty(batch_sizes[i_sess], target_len, area.n_heldout[i_sess] * area.output_dist.n_params, device=self.device)
                     )
+                    
+            # full_outputs holds every session's readout applied to the *whole*
+            # concatenated batch, so it costs
+            #     batch_size * target_len * sum_over_sessions(num_neurons) * 4 B
+            # which is quadratic in the number of sessions and is the largest
+            # single buffer here (e.g. 5.6 GB for proj16 apn_ca1_mrn_top25 at
+            # batch_size 16). Nothing in the training or validation path reads
+            # it -- only cross-session analyses --
+            # so it is only allocated when save_full_output is set. When it is
+            # not set, self.full_outputs stays empty and indexing it raises
+            # KeyError, which is the intended signal to turn the flag on.
+            
+            if self.save_full_output:
+                self.full_outputs[area_name] = {
+                    s: torch.empty(batch_size, target_len, ahps.num_neurons[s] * area.output_dist.n_params)
+                    for s in range(len(batch_sizes))
+                }
+                    
+    def _build_processors(self, do_compile=True):
+        """Build and optionally compile the parallel processors for communication, decoder, and readout."""
+
+        cprocessor = CommunicatorProcessor(self.areas)
+        self.cprocessor = torch.compile(
+            cprocessor,
+            mode="default",  
+            fullgraph=False,
+            backend="eager" if not do_compile else "inductor",
+        )
+        dprocessor = DecoderProcessor(self.areas)
+        self.dprocessor = torch.compile(
+            dprocessor,
+            mode="default",
+            fullgraph=False,
+            backend="eager" if not do_compile else "inductor",
+        )
+        rprocessor = ReadoutProcessor(self.areas)
+        self.rprocessor = torch.compile(
+            rprocessor,
+            mode="default",
+            fullgraph=False,
+            backend="eager" if not do_compile else "inductor",
+        )
         
+    def _build_emission_states(self, rates_dict, area, batch_sizes, sessions):
+        """Build emission states for communication based on multi_session_comm_type."""
+        hps = self.hparams
+        n_params = area.output_dist.n_params
+        num_neurons = area.hparams.num_neurons
+        batch_sizes_cumsum = np.cumsum([0] + list(batch_sizes))
+        
+        if hps.model_type in ['factor', 'generator']:
+            return rates_dict
+
+        # Readout modules of session s only handle trials corresponding to session s 
+        if hps.multi_session_comm_type == 'zero_pad':
+            rates_list = []
+            for s in range(len(batch_sizes)):
+                start = batch_sizes_cumsum[s]
+                end = batch_sizes_cumsum[s+1]
+                rates_list.append(
+                    rates_dict[s][start:end]
+                )
+            return pad_by_index(rates_list, num_neurons, n_params)
+
+        # Readout modules of session s predicts all trials, regardless of session
+        elif 'no_pad' in hps.multi_session_comm_type:
+            total_neurons = sum(num_neurons)
+
+            # Split rates into means only for each session
+            means_per_session = []
+            for s_idx, rates in rates_dict.items():
+                # For each session, extract the means (first num_neurons[s_idx] values)
+                n_neurons_sess = num_neurons[s_idx]
+                means = rates[..., :n_neurons_sess]
+                
+                # Detach trials that don't belong to this session
+                if hps.multi_session_comm_type == 'no_pad_detach':
+                    start = batch_sizes_cumsum[s_idx]
+                    end = batch_sizes_cumsum[s_idx + 1]
+                    mask = torch.zeros(means.shape[0], dtype=torch.bool, device=means.device)
+                    mask[start:end] = True
+                    mask = mask[:, None]
+                    means = torch.where(mask, means, means.detach())
+                means_per_session.append(means)
+                
+            return torch.cat(means_per_session, dim=1)
+
+        else:
+            raise ValueError(f"Unknown multi_session_comm_type: {hps.multi_session_comm_type}")
+            
+    def _mask_functions(self, data, *args, funcs=[]):
+        """Apply a sequence of masking functions to data."""
+        for f in funcs:
+            data = f(data, *args)
+        return data
+            
+    def _mask_ragged_batches(self, tensor, trial_lens):
+        """Apply time-based masking for variable-length trials."""
+        batch_size, time_size = tensor.shape[:2]
+        trial_lens = torch.tensor(trial_lens, device=tensor.device, dtype=torch.long)
+        time_indices = torch.arange(time_size, device=tensor.device)
+        mask = time_indices.unsqueeze(0) < trial_lens.unsqueeze(1)
+        if mask.ndim < tensor.ndim:
+            mask = mask.unsqueeze(-1)
+        mask = mask.expand_as(tensor)
+        return tensor * mask
+
     def _compute_ramp(self, start, increase, init=0.0):
+        """Compute the current value of a linearly ramping coefficient based on epoch."""
         return self.compute_ramp_inner(self.current_epoch, start, increase, init=init)
-    
+
     @staticmethod
     def compute_ramp_inner(epoch, start, increase, init=0.0):
+        """Compute ramping schedule: ramps from init to 1.0 over specified epochs."""
         # Compute base ramp from 0 → 1
         ramp = (epoch + 1 - start) / (increase + 1)
         ramp = torch.clamp(torch.tensor(ramp), 0.0, 1.0)
@@ -643,6 +876,11 @@ class MRLFADS(pl.LightningModule):
         return init + (1.0 - init) * ramp
 
 class SRLFADS(nn.Module):
+    """Single-region Latent Factor Analysis via Dynamical Systems.
+
+    A single-region LFADS module that handles encoding, decoding, and readout
+    for one brain area within the MR-LFADS framework.
+    """
     def __init__(
         self,
         area_name: str,
@@ -654,7 +892,8 @@ class SRLFADS(nn.Module):
         output_dist: nn.ModuleList,
         **kwargs,
     ):
-        """
+        """Initialize a single-region LFADS module.
+
         Args:
             area_name: Name or identifier of the brain area.
             ic_prior: Prior module for the initial condition latent variables.
@@ -693,21 +932,36 @@ class SRLFADS(nn.Module):
         """
         super().__init__()
         
-        hparam_keys = ["total_fac_dim", "data_dim", "seq_len", "ic_enc_seq_len", "ext_input_dim", 
-                       "ic_enc_dim", "ci_enc_dim", "ci_lag", "con_dim", "gen_dim", "fac_dim",
-                       "ic_dim", "co_dim", "com_dim", "gv_dim", 
-                       "dropout_rate", "cell_clip", "num_neurons", "other_area_hps_dict",
-                       "ic_post_var_min", "co_post_var_min", "com_post_var_min", 
-                       "kl_ic_scale", "kl_co_scale", "kl_com_scale", "l2_scale", "ci_enc_type"]
+        hparam_keys = [
+            # Basic parameters
+            "total_fac_dim", "data_dim", "seq_len", "ic_enc_seq_len", "ext_input_dim", 
+            "ic_enc_dim", "ci_enc_dim", "ci_lag", "con_dim", "gen_dim", "fac_dim",
+            "ic_dim", "co_dim", "com_dim", "gv_dim", 
+            "dropout_rate", "cell_clip", "num_neurons", "other_area_hps_dict",
+            "ic_post_var_min", "co_post_var_min", "com_post_var_min", 
+            "kl_ic_scale", "kl_co_scale", "kl_com_scale", "l2_scale", 
+            
+            # Additional modulations
+            "ci_enc_type", "ci_dim", "ci_linear_type",
+            "use_fac_feedback", 
+        ]
+        
+        # Defaults
         hparam_dict = {key: None for key in hparam_keys}
         hparam_dict["ci_enc_type"] = "unidirectional"
-        hparam_dict.update(kwargs)
+        hparam_dict["use_fac_feedback"] = True
+        hparam_dict["detach_factor"] = False
+        hparam_dict["communicator_type"] = "linear"
+        hparam_dict["ci_linear_type"] = "identity"
         
+        # Update defaults
+        hparam_dict.update(kwargs)
         hparam_dict["num_neurons"] = list(hparam_dict["num_neurons"].values())
         hps = self.hparams = HParams(hparam_dict)
         self.hparams.add("co_prior", co_prior)
         self.name = area_name
         assert len(readin) == len(readout)
+        if not hps.ci_dim: hps.ci_dim = hps.ci_enc_dim
 
         # Set up model components
         hps.use_con = all([self.hparams.ci_enc_dim > 0, self.hparams.con_dim > 0, self.hparams.co_dim > 0])
@@ -717,6 +971,8 @@ class SRLFADS(nn.Module):
         elif hps.ci_enc_type == "bidirectional":
             assert hps.ci_enc_dim % 2 == 0 # ensure divisible by 2
             self.encoder = BiEncoder(self.hparams, ic_prior)
+        elif hps.ci_enc_type == None:
+            self.encoder = None
         else:
             raise ValueError()
         self.decoder = SRDecoder(self.hparams)
@@ -726,8 +982,11 @@ class SRLFADS(nn.Module):
         self.co_prior = co_prior
         self.com_prior = com_prior
         
+        if hps.communicator_type == "linear": com_class = Communicator
+        else: raise NotImplementedError()
+        
         if self.hparams.num_other_areas != 0:
-            self.communicator = Communicator(hps, com_prior, area_name)
+            self.communicator = com_class(hps, com_prior, area_name)
         else:
             self.communicator = None
             
@@ -740,23 +999,35 @@ class SRLFADS(nn.Module):
                 self.n_heldout.append(n_heldout)
                 
         self.registered_funcs = {}
-    
-    def forward(self): raise NotImplementedError
-    
+
+    def forward(self):
+        """Not implemented for SRLFADS (components called directly by MRLFADS)."""
+        raise NotImplementedError
+
     def l2(self):
+        """Compute L2 regularization penalty on recurrent kernels and communicator weights."""
         hps = self.hparams
+        
         recurrent_kernels_and_weights = [
             (self.decoder.gen_cell.weight_hh, hps.l2_scale),
-            (self.encoder.ic_enc.fwd_gru.cell.weight_hh, hps.l2_scale),
-            (self.encoder.ic_enc.bwd_gru.cell.weight_hh, hps.l2_scale),
         ]
+        
+        if self.encoder:
+            recurrent_kernels_and_weights.extend([
+                (self.encoder.ic_enc.fwd_gru.cell.weight_hh, hps.l2_scale),
+                (self.encoder.ic_enc.bwd_gru.cell.weight_hh, hps.l2_scale),
+            ])
 
         if hps.co_dim > 0:
+            recurrent_kernels_and_weights.extend([
+                (self.decoder.con_cell.weight_hh, hps.l2_scale),
+            ])
+            
+        if hps.co_dim > 0 and self.encoder:
             if hps.ci_enc_type == "unidirectional":
                 recurrent_kernels_and_weights.extend(
                     [
                         (self.encoder.ci_enc.cell.weight_hh, hps.l2_scale),
-                        (self.decoder.con_cell.weight_hh, hps.l2_scale),
                     ]
                 )
             else:
@@ -764,10 +1035,9 @@ class SRLFADS(nn.Module):
                     [
                         (self.encoder.ci_enc.fwd_gru.cell.weight_hh, hps.l2_scale),
                         (self.encoder.ci_enc.bwd_gru.cell.weight_hh, hps.l2_scale),
-                        (self.decoder.con_cell.weight_hh, hps.l2_scale),
                     ]
                 )
-            
+
         recurrent_penalty = 0.0
         recurrent_size = 0
         for kernel, weight in recurrent_kernels_and_weights:
@@ -775,4 +1045,27 @@ class SRLFADS(nn.Module):
                 recurrent_penalty += weight * 0.5 * torch.norm(kernel, 2) ** 2
                 recurrent_size += kernel.numel()
         recurrent_penalty /= recurrent_size + 1e-8
-        return recurrent_penalty
+
+        com_penalty = self.communicator.l2() if self.hparams.num_other_areas > 0 else 0.0
+
+        return recurrent_penalty + com_penalty
+
+    def run_timed_func(self, current_epoch):
+        """Execute registered functions that are triggered at specific epochs."""
+        for name, (trigger, kwargs) in self.registered_funcs.items():
+            if current_epoch != trigger: continue # only trigger once
+            func = getattr(self, name)
+            func(**kwargs)
+
+    def toggle(self, components, requires_grad: bool, verbose: bool = False):
+        """Enable or disable gradient computation for specified model components."""
+        for comp in components:
+            module = getattr(self, comp, None)
+            if module is None:
+                raise ValueError(f"Component '{comp}' not found in {self.__class__.__name__}")
+
+            for name, p in module.named_parameters():
+                p.requires_grad_(requires_grad)
+
+                if verbose:
+                    print(f"[toggle] {comp}.{name} requires_grad -> {requires_grad}")

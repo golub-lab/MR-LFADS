@@ -1,3 +1,13 @@
+"""Decoder module for MR-LFADS: generate latent dynamics and factors from initial states.
+
+The decoder consists of a controller RNN and generator RNN operating in sequence per timestep:
+- Controller: maps controller inputs (ci) to inferred inputs (co) via variational sampling
+- Generator: integrates inferred inputs, communication, and external inputs to produce latent state
+- Factors: linear projection from generator state for neural reconstruction
+
+Classes:
+- SRDecoder: Single-region decoder with optional controller and generator
+"""
 import torch
 import torch.nn.functional as F
 
@@ -7,6 +17,12 @@ from torch.autograd.functional import jacobian
 from mrlfads.utils.torch_utils import ScaledLinear, NormLinear, GRUCellBase, fanin_normal_init_
 
 class SRDecoder(nn.Module):
+    """Single-region LFADS decoder with controller and generator RNNs.
+
+    Controller (optional): CI + optional factor feedback → CO parameters (mean, logvar) → sampled CO
+    Generator: CO + communication + external inputs → generator state → factors
+    Both RNNs operate recurrently, processing one timestep at a time.
+    """
     def __init__(self, hparams):
         super().__init__()
         self.hparams = hps = hparams
@@ -14,7 +30,7 @@ class SRDecoder(nn.Module):
         
         # Build Generator
         self.gen_cell = GRUCellBase(
-            hps.co_dim + hps.com_dim * self.num_other_areas + hps.ext_input_dim + hps.gv_dim,
+            hps.co_dim + hps.com_dim * self.num_other_areas + hps.ext_input_dim,
             hps.gen_dim,
             clip_value=hps.cell_clip,
         )
@@ -22,8 +38,11 @@ class SRDecoder(nn.Module):
         # Build Controller (optional)
         if hps.use_con:
             # Create the controller
+            con_inp_dim = hps.ci_dim # originally directly hps.ci_enc_dim
+            if hps.use_fac_feedback: con_inp_dim += hps.fac_dim
+            
             self.con_cell = GRUCellBase(
-                hps.ci_enc_dim + hps.fac_dim,
+                con_inp_dim,
                 hps.con_dim,
                 clip_value=hps.cell_clip,
             ).float()
@@ -49,15 +68,20 @@ class SRDecoder(nn.Module):
         )
         
         # Input
+        # Remove +hps.gv_dim from hps.ext_input_dim
         ci_step, com_step, _, ext_input_step = torch.split(
             input.float(),
-            [hps.ci_enc_dim, hps.com_dim * self.num_other_areas, hps.co_dim, hps.ext_input_dim+hps.gv_dim],
+            [hps.ci_dim, hps.com_dim * self.num_other_areas, hps.co_dim, hps.ext_input_dim],
             dim=1
         )
 
         if hps.use_con:
             # Controller forward pass
-            con_input = torch.cat([ci_step, factor], dim=1)
+            if hps.use_fac_feedback:
+                con_input = torch.cat([ci_step, factor], dim=1)
+            else:
+                con_input = ci_step
+                
             con_input_drop = self.dropout(con_input)
             con_state = self.con_cell(con_input_drop, con_state)
             
@@ -66,7 +90,6 @@ class SRDecoder(nn.Module):
             co_mean, co_logvar = torch.split(co_params, hps.co_dim, dim=1)
             co_std = torch.sqrt(torch.exp(co_logvar) + hps.co_post_var_min)
             co_post = self.hparams.co_prior.make_posterior(co_mean, co_std)
-            # con_output = co_post.rsample() if sample else co_mean
             if sample:
                 con_output = co_mean + co_std * eps
             else:

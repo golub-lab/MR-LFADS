@@ -1,6 +1,7 @@
 import torch
 from torch import nn
-from typing import List
+from typing import Tuple, List
+
 
 class CommunicatorProcessor(nn.Module):
     def __init__(self, areas):
@@ -14,6 +15,7 @@ class CommunicatorProcessor(nn.Module):
         sample: bool = True,
         mask_hn: bool = False,
         com_noise: tuple = (),
+        **kwargs,
     ):
         com_outputs = []
         com_params = []
@@ -27,6 +29,7 @@ class CommunicatorProcessor(nn.Module):
                     sample=sample,
                     mask_hn=mask_hn,
                     eps=com_noise[i],
+                    **kwargs,
                 )
             else:
                 com_samp, com_params_t = None, None
@@ -35,6 +38,7 @@ class CommunicatorProcessor(nn.Module):
             com_params.append(com_params_t)
 
         return tuple(com_outputs), tuple(com_params)
+
 
 class DecoderProcessor(nn.Module):
     def __init__(self, areas):
@@ -68,6 +72,7 @@ class DecoderProcessor(nn.Module):
 
         return tuple(new_states), tuple(co_params_all), tuple(con_outputs)
 
+
 class ReadoutProcessor(nn.Module):
     def __init__(self, areas):
         super().__init__()
@@ -91,7 +96,10 @@ class ReadoutProcessor(nn.Module):
 
             area_outputs = []
             for s_idx in range(len(batch_sizes)):
-                rates = area.readout[s_idx](factor_state_split[s_idx])
+                # Clone to avoid autograd view errors with do_compile=False
+                # torch.split creates views, and when these flow through the model
+                # their base tensors may be modified in-place, causing errors
+                rates = area.readout[s_idx](factor_state_split[s_idx].clone())
                 area_outputs.append(rates)
 
             outputs.append(tuple(area_outputs))

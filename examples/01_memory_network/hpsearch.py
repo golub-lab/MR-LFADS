@@ -12,7 +12,7 @@ from hydra.core.hydra_config import HydraConfig
 from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf, open_dict
 
-import mrlfads.paths as path
+import config.paths as path
 from mrlfads.run import run
 
 # ---------- USER DEFINED PARAMETERS -----------
@@ -41,7 +41,7 @@ shutil.copyfile(__file__, RUN_DIR / Path(__file__).name)
 
 # Load initial configuration
 os.chdir(RUN_DIR)
-config_path = os.path.join(CUR_DIR, 'main.yaml')
+config_path = os.path.join(RUN_DIR, 'main.yaml')
 config_file = Path(config_path).expanduser()
 
 if not config_file.is_absolute():

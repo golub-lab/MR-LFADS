@@ -1,51 +1,137 @@
+"""
+PyTorch neural network layers, distributions, and utilities for MR-LFADS.
+
+Provides custom implementations of linear layers, recurrent layers (GRU, BiGRU, Transformer),
+probability distributions (Poisson, Gaussian, MultivariateNormal), and training utilities.
+"""
+import os
+import gc
+import abc
 import math
 import torch
+import numpy as np
 import torch.nn as nn
 import torch.nn.functional as F
 
 from collections import OrderedDict
 from torchmetrics import Metric
-from torch.distributions import Independent, Normal, kl_divergence
+from torch.distributions import MultivariateNormal as FullRankMultivariateNormal
+from torch.distributions.transforms import AffineTransform
+from torch.distributions import Independent, Normal, StudentT, kl_divergence
+from torch.optim.lr_scheduler import OneCycleLR, ReduceLROnPlateau
 
-# ===== Linear layers ===== #
+import config.paths as path
+from mrlfads.run import load
+from mrlfads.utils.common_utils import Batch
+
+
+# ===== Linear Layers ===== #
+
+class PreInitLinear(nn.Linear):
+    """Linear layer with weights initialized from numpy file."""
+    def __init__(
+        self,
+        filepath,
+        in_features,
+        out_features,
+        bias=True,
+    ):
+        super().__init__(in_features, out_features, bias=bias)
+
+        weight = np.load(filepath)
+        assert weight.shape == (out_features, in_features)
+
+        w = torch.from_numpy(weight).to(self.weight.dtype)
+        with torch.no_grad():
+            self.weight.copy_(w)
+
+def safe_linear(
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    bias = None,
+) -> torch.Tensor:
+    """Apply linear transform, handling zero-dim inputs by returning bias."""
+    out_features = weight.shape[0]
+
+    if x.shape[-1] == 0:
+        output_shape = (*x.shape[:-1], out_features)
+
+        if bias is None:
+            return x.new_zeros(output_shape)
+
+        return bias.to(device=x.device, dtype=x.dtype).expand(output_shape)
+
+    return F.linear(x, weight, bias)
+
+class ScaledLinear(nn.Linear):
+    """Linear layer with 1/sqrt(fan-in) weight initialization, handles zero-dim inputs."""
+
+    def forward(self, x):
+        return safe_linear(x, self.weight, self.bias)
+
+    def reset_parameters(self):
+        if self.in_features > 0:
+            nn.init.normal_(self.weight, std=1 / math.sqrt(self.in_features))
+        if self.bias is not None:
+            nn.init.zeros_(self.bias)
+
+class NormLinear(nn.Linear):
+    """Linear layer with L2-normalized weights."""
+    def forward(self, x):
+        weight = F.normalize(self.weight, p=2, dim=1)
+        return safe_linear(x, weight, self.bias)
 
 def fanin_normal_init_(layer):
-    nn.init.normal_(layer.weight, std=1 / math.sqrt(layer.in_features))
+    """Initialize linear layer with fan-in normal (1/sqrt(fan-in)) and zero bias."""
+    if layer.in_features > 0:
+        nn.init.normal_(layer.weight, std=1 / math.sqrt(layer.in_features))
     if layer.bias is not None:
         nn.init.zeros_(layer.bias)
 
-class ScaledLinear(nn.Linear):
-    """Linear layer with scaled weight initialization."""
-
-    def forward(self, x):
-        return F.linear(x, self.weight, self.bias)
-
-    def reset_parameters(self):
-        fanin_normal_init_(self)
-
-class NormLinear(nn.Linear):
-    def forward(self, x):
-        weight = F.normalize(self.weight, p=2, dim=1)
-        return F.linear(x, weight, self.bias)
-    
 class LowRankLinear(nn.Module):
-    """Linear layer with rank-r weight factorization: W = U @ V."""
+    """
+    Low-rank linear layer W = U @ V with Xavier-scaled initialization.
+
+    Factorizes weight matrix for parameter efficiency (useful for large linear layers).
+    """
     def __init__(
         self,
-        in_features,
-        out_features,
+        in_features: int,
+        out_features: int,
         rank: int = 1,
         bias: bool = True,
-        update_scale_init: float = 1
+        scale: float = 1.0,
     ):
         super().__init__()
+
+        if in_features <= 0:
+            raise ValueError("in_features must be positive.")
+
+        if out_features <= 0:
+            raise ValueError("out_features must be positive.")
+
+        if rank <= 0:
+            raise ValueError("rank must be positive.")
+
+        if rank > min(in_features, out_features):
+            raise ValueError(
+                "rank cannot exceed min(in_features, out_features)."
+            )
+
+        if scale < 0:
+            raise ValueError("scale must be nonnegative.")
+
         self.in_features = in_features
         self.out_features = out_features
         self.rank = rank
-        self.std = update_scale_init
+        self.scale = scale
 
-        self.weights_u = nn.Parameter(torch.empty(out_features, rank))
-        self.weights_v = nn.Parameter(torch.empty(rank, in_features))
+        self.weights_u = nn.Parameter(
+            torch.empty(out_features, rank)
+        )
+        self.weights_v = nn.Parameter(
+            torch.empty(rank, in_features)
+        )
 
         if bias:
             self.bias = nn.Parameter(torch.empty(out_features))
@@ -54,29 +140,51 @@ class LowRankLinear(nn.Module):
 
         self.reset_parameters()
 
-    def reset_parameters(self):
-        nn.init.normal_(self.weights_u, std=self.std)
-        nn.init.normal_(self.weights_v, std=self.std)
-        
-        if self.bias is not None:
-            nn.init.constant_(self.bias, 0.0)
+    def reset_parameters(self) -> None:
+        # Xavier-normal standard deviation for a full weight matrix.
+        base_std = math.sqrt(
+            2.0 / (self.in_features + self.out_features)
+        )
 
-    def forward(self, x):
-        weight = self.weights_u @ self.weights_v
-        return F.linear(x, weight, self.bias)
-    
-    def get_weight(self):
+        # Desired standard deviation of the effective matrix W = U @ V.
+        target_std = self.scale * base_std
+
+        # If U and V are independent, zero-mean, and have the same std s:
+        #
+        #     Var(W_ij) = rank * s^4
+        #     Std(W_ij) = sqrt(rank) * s^2
+        #
+        # Solve for s so that Std(W_ij) ~= target_std.
+        factor_std = math.sqrt(
+            target_std / math.sqrt(self.rank)
+        )
+
+        nn.init.normal_(
+            self.weights_u,
+            mean=0.0,
+            std=factor_std,
+        )
+        nn.init.normal_(
+            self.weights_v,
+            mean=0.0,
+            std=factor_std,
+        )
+
+        if self.bias is not None:
+            nn.init.zeros_(self.bias)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = F.linear(x, self.weights_v)
+        return F.linear(x, self.weights_u, self.bias)
+
+    def get_weight(self) -> torch.Tensor:
+        """Return the full effective weight matrix W = U @ V."""
         return self.weights_u @ self.weights_v
     
 class MLPBase(nn.Module):
+    """Multi-layer perceptron from list of (in_dim, out_dim, activation) tuples."""
     def __init__(self, features_list):
-        """
-        Args:
-            features_list: List of layer specifications. Each element is a
-                three-tuple of the form (input_dim, output_dim, nonlinearity),
-                defining the dimensions and activation function for a layer.
-        """
-        super(MLPBase, self).__init__()
+        super().__init__()
         self.features_list = features_list
         
         # Define self.model
@@ -89,8 +197,9 @@ class MLPBase(nn.Module):
         
     def forward(self, *inp):
         return self.model(*inp)
-      
+
 class CausalConv1d(nn.Module):
+    """1D convolution with causal padding (no future leakage)."""
     def __init__(self, in_ch, out_ch, kernel_size, bias=True):
         super().__init__()
         self.left_pad = kernel_size - 1
@@ -108,6 +217,7 @@ class CausalConv1d(nn.Module):
         return self.conv(x)
 
 class Conv1dBase(nn.Module):
+    """Stack of causal 1D convolution layers from (in_ch, out_ch, kernel, activation) specs."""
     def __init__(self, layer_spec):
         super().__init__()
         layers = []
@@ -123,10 +233,11 @@ class Conv1dBase(nn.Module):
     def forward(self, x):
         # x: (batch, channels, time)
         return self.model(x)
-    
-# ===== Recurrent layers ===== #
+
+# ===== Recurrent Layers ===== #
     
 class GRUCellBase(nn.GRUCell):
+    """GRU cell with custom initialization and optional state clipping."""
     def __init__(
         self,
         input_size,
@@ -171,6 +282,7 @@ class GRUCellBase(nn.GRUCell):
         return hidden
 
 class GRUBase(nn.Module):
+    """GRU layer wrapping GRUCellBase with manual time-stepping."""
     def __init__(
         self,
         input_size: int,
@@ -193,6 +305,7 @@ class GRUBase(nn.Module):
         return output, hidden
 
 class BiGRUBase(nn.Module):
+    """Bidirectional GRU concatenating forward and backward outputs."""
     def __init__(
         self,
         input_size: int,
@@ -213,10 +326,15 @@ class BiGRUBase(nn.Module):
         output = torch.cat([output_fwd, output_bwd], dim=2)
         h_n = torch.stack([hn_fwd, hn_bwd])
         return output, h_n
-    
-# ===== Distributions ===== #  
-    
+
+# ===== Distributions ===== #
+
 class MultivariateNormal(nn.Module):
+    """
+    Diagonal multivariate normal distribution for computing KL divergence.
+
+    Treats variance as learnable or fixed parameter depending on var_requires_grad.
+    """
     def __init__(
         self,
         mean: float,
@@ -241,7 +359,7 @@ class MultivariateNormal(nn.Module):
         prior_std = torch.exp(0.5 * self.logvar)
         prior = Independent(Normal(self.mean, prior_std), 1)
         
-        kl_batch = kl_divergence(posterior, prior)
+        kl_batch = kl_divergence(posterior, prior) # returns arr.shape[:-1], e.g. (B,T) for (B,T,N)
         # If kl_batch.shape has a time component, sum across that dimension
         if len(kl_batch.shape) > 1:
             kl_batch = torch.sum(kl_batch, dim=1)
@@ -262,15 +380,20 @@ class MultivariateNormal(nn.Module):
                 kls.append(kl_divergence(posterior, prior).mean().item())
             elif tpe == "seq":
                 kls.append(kl_divergence(posterior, prior).mean(dim=0))
+            elif tpe == "all":
+                kls.append(kl_divergence(posterior, prior))
+            else:
+                raise ValueError()
         return kls
 
 class Poisson:
+    """Poisson distribution for spike count data with log-input parameterization."""
     def __init__(self):
         self.n_params = 1
         self.name = "poisson"
-        
+
     def __call__(self, data, output_params):
-        """Performs reshape, then computes loss."""
+        """Compute Poisson NLL loss."""
         return self.compute_loss(data, self.unbind(output_params))
 
     def unbind(self, output_params):
@@ -303,6 +426,7 @@ class Poisson:
         )
         
         r2 = (1 - nll_model / nll_null)
+        
         if reduction == 'mean':
             return r2.mean().item()
         elif reduction == 'neuron':
@@ -345,12 +469,13 @@ class Poisson:
             raise ValueError()
         
 class Gaussian:
+    """Gaussian distribution with mean and log-variance parameters."""
     def __init__(self):
         self.n_params = 2
         self.name = "gaussian"
-        
+
     def __call__(self, data, output_params):
-        """Performs reshape, then computes loss."""
+        """Compute Gaussian NLL loss."""
         return self.compute_loss(data, self.unbind(output_params))
 
     def unbind(self, output_params):
@@ -379,7 +504,7 @@ class Gaussian:
             full=True,
             reduction="none",
         )
-        return (1 - nll_model / nll_null).mean().item()
+        return (1 - nll_model.mean() / nll_null.mean()).item()
 
     def mcfadden_r2(
         self,
@@ -387,7 +512,7 @@ class Gaussian:
         output_params,
         reduction='mean',
         null_dims=(0,),
-        use_data_var=False,
+        use_data_vars=False,
     ):
         data = data.to(torch.float)
         means, logvars = torch.chunk(output_params, 2, dim=-1)
@@ -440,9 +565,7 @@ class Gaussian:
 # ===== Metrics ===== #
 
 class EMAMetric(Metric):
-    """
-    Exponentially smoothed metric computed from batch-weighted averages.
-    """
+    """Exponentially smoothed metric with batch-weighted averaging."""
     def __init__(self, momentum: float = 0.9, **kwargs):
         super().__init__(**kwargs)
 
@@ -467,3 +590,6 @@ class EMAMetric(Metric):
         self._ema_state = smoothed_value
         return smoothed_value
     
+def det(x):
+    """Detach tensor from computation graph, pass through non-tensors unchanged."""
+    return x.detach() if torch.is_tensor(x) else x
