@@ -144,7 +144,12 @@ class BasicDataModule(pl.LightningDataModule):
                         area_data_dict[bi][label_area_name] = temp[:, self.included_neurons]
                         
                 # Fillers for missing areas
-                missing_areas = [an for an in hps.area_names if an not in hps.session_area_dict[session_idx]]
+                # Compare against labels: a grouped entry ["Label", "sub1", ...] provides "Label"
+                session_labels = [
+                    an if isinstance(an, str) else an[0]
+                    for an in hps.session_area_dict[session_idx]
+                ]
+                missing_areas = [an for an in hps.area_names if an not in session_labels]
                 for bi in range(batch_dim):
                     for missing_area in missing_areas:
                         area_data_dict[bi][missing_area] = np.zeros((hps.time_dim, 0))
