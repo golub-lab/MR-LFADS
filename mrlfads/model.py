@@ -65,7 +65,6 @@ class MRLFADS(pl.LightningModule):
         kl_gv_scale: float = 0.0,
         
         # ----- learning rate related parameters ----- #
-        lr_scheduler_type: str = 'ReduceLROnPlateau',         # deprecated, only default supported
         lr_init: float = 4.0e-3,
         lr_stop: float = 1.0e-5,
         lr_decay: float = 0.95,
@@ -73,12 +72,10 @@ class MRLFADS(pl.LightningModule):
         lr_adam_beta1: float = 0.9,
         lr_adam_beta2: float = 0.99,
         lr_adam_epsilon: float = 1.0e-8,
-        lr_pct_start: float = 0.2,
         weight_decay: float = 0.0,
         
         # ----- global modules ----------------------- #
         global_area = None,
-        global_encoder = None,
         
         # ----- misc parameters ---------------------- #
         # Train/validation parameters
@@ -89,9 +86,6 @@ class MRLFADS(pl.LightningModule):
         detach_hn = True,
         do_compile: bool = True,                              # use torch.compile
         save_full_output: bool = False,                       # save readout prediction for all sessions
-        
-        # Overrides
-        kl_com_scale_override: dict = {},                     # kl_com specifications
         
         # Alternative model architecture types
         multi_session_comm_type: str = 'zero_pad',            # 'zero_pad', 'no_pad_detach', 'no_pad_no_detach'
@@ -107,7 +101,7 @@ class MRLFADS(pl.LightningModule):
         # ----- Hyperparameters -------------- #
         self.save_hyperparameters(
             ignore = [
-                "global_area", "global_encoder", "kl_gv_scale", 
+                "global_area", "kl_gv_scale", 
                 "do_compile", "save_full_output", "ragged_args",
             ]
         )
@@ -129,13 +123,6 @@ class MRLFADS(pl.LightningModule):
         self.area_names = list(areas_params.keys())
         self._build_areas(areas_params)
         
-        # Build global encoder (defaults to None)
-        # Has to be after SR-LFADS build
-        if not isinstance(global_encoder, type(None)):
-            self.global_encoder = global_encoder
-        else:
-            self.global_encoder = None
-            
         # Build heldout validation for pre- and post-processing
         self.holdout = HoldoutNeuron(self.hparams)
         # Build coordinated dropout
@@ -185,14 +172,6 @@ class MRLFADS(pl.LightningModule):
             data = torch.cat([area.readin[s](batch[s].encod_data[area_name].float()) for s in sessions])
             area_data_dict[area_name] = data
         
-        # Build global encoder
-        if self.global_encoder:
-            self.global_encoder.build(
-                area_data_dict,
-                hps,
-                {an: area.ic_prior for an, area in self.areas.items()}
-            )
-            
         # Mask held-out neurons
         if hps.model_type == 'rate':
             mask_hn = (len(hps.hn_indices) > 0)
@@ -204,7 +183,7 @@ class MRLFADS(pl.LightningModule):
         for ia, (area_name, area) in enumerate(self.areas.items()):
             
             ahps = area.hparams
-            encoder = area.encoder if area.encoder else self.global_encoder
+            encoder = area.encoder
             
             # readin --> encoder --> icsampler (controller, generator and factors)
             data = area_data_dict[area_name]
@@ -426,10 +405,7 @@ class MRLFADS(pl.LightningModule):
         mr_loss, mr_recon, mr_hn_loss = 0, 0, 0
         mr_kl_u, mr_kl_m, mr_kl_g, mr_r2 = 0, 0, 0, 0
         
-        if self.global_encoder:
-            mr_l2 = self.global_encoder.l2(hps.l2_scale)
-        else:
-            mr_l2 = 0
+        mr_l2 = 0
         
         for area_name, area in self.areas.items():
             
@@ -533,26 +509,20 @@ class MRLFADS(pl.LightningModule):
             if hps.num_other_areas > 0:
                 com_mean, com_std = torch.split(self.save_var[area_name].com_params, area.hparams.com_dim * (num_areas-1), dim=2)
 
-                if hps.kl_com_scale_override == {}:
-                    
-                    # Handle ragged baches
-                    if not hps.ragged:
-                        com_kl = area.com_prior(com_mean, com_std)
-                    else:
-                        com_kl = area.com_prior.kl_divergence_by_component(
-                            com_mean, com_std, 
-                            area.hparams.com_dim * (num_areas-1), 
-                            tpe="all"
-                        )[0]  
-                        com_kl = self._mask_ragged_batches(com_kl, trial_lens)
-                        com_kl = com_kl.sum() / com_kl.shape[0]
-
-                    com_kl = com_kl * area.hparams.kl_com_scale
-                    mr_kl_m += com_kl
-
+                # Handle ragged batches
+                if not hps.ragged:
+                    com_kl = area.com_prior(com_mean, com_std)
                 else:
-                    raise NotImplementedError()
-                    com_kl = area.com_prior.kl_divergence_by_component(com_mean, com_std, 1, tpe="seq")
+                    com_kl = area.com_prior.kl_divergence_by_component(
+                        com_mean, com_std, 
+                        area.hparams.com_dim * (num_areas-1), 
+                        tpe="all"
+                    )[0]  
+                    com_kl = self._mask_ragged_batches(com_kl, trial_lens)
+                    com_kl = com_kl.sum() / com_kl.shape[0]
+
+                com_kl = com_kl * area.hparams.kl_com_scale
+                mr_kl_m += com_kl
 
             else:
                 com_kl = 0
@@ -757,20 +727,9 @@ class MRLFADS(pl.LightningModule):
                     torch.empty(batch_sizes[i_sess], target_len, area.n_heldout[i_sess] * area.output_dist.n_params, device=self.device)
                     )
                     
-            # full_outputs holds every session's readout applied to the *whole*
-            # concatenated batch, so it costs
-            #     batch_size * target_len * sum_over_sessions(num_neurons) * 4 B
-            # which is quadratic in the number of sessions and is the largest
-            # single buffer here (e.g. 5.6 GB for proj16 apn_ca1_mrn_top25 at
-            # batch_size 16). Nothing in the training or validation path reads
-            # it -- only cross-session analyses --
-            # so it is only allocated when save_full_output is set. When it is
-            # not set, self.full_outputs stays empty and indexing it raises
-            # KeyError, which is the intended signal to turn the flag on.
-            
             if self.save_full_output:
                 self.full_outputs[area_name] = {
-                    s: torch.empty(batch_size, target_len, ahps.num_neurons[s] * area.output_dist.n_params)
+                    s: torch.empty(batch_size, target_len, ahps.num_neurons[s] * area.output_dist.n_params, device=self.device)
                     for s in range(len(batch_sizes))
                 }
                     
@@ -983,10 +942,10 @@ class SRLFADS(nn.Module):
         elif hps.ci_enc_type == "bidirectional":
             assert hps.ci_enc_dim % 2 == 0 # ensure divisible by 2
             self.encoder = BiEncoder(self.hparams, ic_prior)
-        elif hps.ci_enc_type == None:
-            self.encoder = None
         else:
-            raise ValueError()
+            raise ValueError(
+                f"ci_enc_type must be 'unidirectional' or 'bidirectional', got {hps.ci_enc_type!r}"
+            )
         self.decoder = SRDecoder(self.hparams)
         self.readout = readout
         self.output_dist = output_dist

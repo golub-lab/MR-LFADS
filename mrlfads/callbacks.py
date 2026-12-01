@@ -9,9 +9,9 @@ Callbacks are organized into several functional groups:
 - Core callback infrastructure (OnEpochEndCalls, Hooks, DelayedEarlyStopping)
 - Logging and metrics tracking (Log, ProctorSummaryPlot, TimerPlot)
 - Neural activity visualization (InferredRatesPlot, InferredPredsPlot, PSTHPlot)
-- Communication visualization (CommunicationPSTHPlot, ModulatedCommunicationPlot)
+- Communication visualization (CommunicationPSTHPlot)
 - Quality control and diagnostics (QCPlot, AnatomyPlot, ICPlot, GradientNormPlot)
-- Initialization and setup (ComputeInitWeights, get_maximum_activity_units, get_conditions)
+- Initialization and setup (ComputeInitWeights, get_maximum_activity_units, get_default_conditions)
 
 Main Classes
 ------------
@@ -33,8 +33,6 @@ PSTHPlot
     Plots peri-stimulus time histograms (PSTHs) for all areas across conditions.
 CommunicationPSTHPlot
     Shows inferred inputs and communication variables across trial conditions.
-ModulatedCommunicationPlot
-    Tracks evolution of communication weight norms during training.
 ComputeInitWeights
     Initializes readin/readout weights via PCA on condition-averaged PSTHs.
 QCPlot
@@ -323,122 +321,6 @@ class TimerPlot:
             plt.close("all")
         return {}
 
-class ModulatedCommunicationPlot:
-    """
-    Visualizes evolution of modulated communication weight norms during training.
-
-    Tracks direct message weights (M), rate-modulated weights (M_r), and global
-    variable-modulated weights (M_g). Requires models with modulated communication.
-    """
-    def __init__(self, log_every_n_epochs=10, run_steps=["valid"]):
-        self.name = "modulated_communication_plot"
-        self.run_steps = run_steps
-        self.log_every_n_epochs = log_every_n_epochs
-
-        # key: (area_name, oan)
-        # value: list of arrays, each array shape = (com_dim,)
-        self.M_norm_history = defaultdict(list)
-        self.M_r_norm_history = defaultdict(list)
-        self.M_g_norm_history = defaultdict(list)
-
-    def run(self, trainer, pl_module, **kwargs):
-        if (trainer.current_epoch % self.log_every_n_epochs) != 0:
-            return
-
-        hps = pl_module.hparams
-
-        n_rows, n_cols = len(pl_module.areas), 3
-        fig, axs = plt.subplots(
-            n_rows,
-            n_cols,
-            figsize=(3 * n_cols, 2 * n_rows),
-        )
-        axs = np.asarray(axs).reshape(n_rows, n_cols)
-
-        vis.common_label(fig, "logged epochs", "")
-
-        max_other_areas = max(
-            len(area.communicator.other_area_names)
-            for area in pl_module.areas.values()
-        )
-        colors = sns.color_palette("Spectral", max_other_areas)
-
-        for ia, (area_name, area) in enumerate(pl_module.areas.items()):
-            ahps = area.hparams
-            communicator = area.communicator
-            mod_dim = communicator.hparams["mod_dim"]
-
-            for ioa, oan in enumerate(communicator.other_area_names):
-                key = (area_name, oan)
-
-                M = communicator.areas_linear[oan].weight.detach().cpu().numpy()[:ahps.com_dim]
-                num_neurons = M.shape[-1]
-
-                r_layer = communicator.areas_mod_r[oan].weight.detach().cpu().numpy()
-                M_r = r_layer.reshape(
-                    2 * ahps.com_dim,
-                    mod_dim,
-                    -1
-                )[:ahps.com_dim, :, :]  # (com_dim, mod_dim, rates)
-
-                g_layer = communicator.areas_mod_g[oan].weight.detach().cpu().numpy()
-                M_g = g_layer.reshape(
-                    2 * ahps.com_dim,
-                    mod_dim,
-                    -1
-                )[:ahps.com_dim, :, :]  # (com_dim, mod_dim, gv_dim)
-
-                self.M_norm_history[key].append(
-                    np.linalg.norm(M, axis=1) / np.sqrt(num_neurons)
-                )
-
-                self.M_r_norm_history[key].append(
-                    np.linalg.norm(M_r, axis=(1, 2)) / np.sqrt(mod_dim * num_neurons)
-                )
-
-                self.M_g_norm_history[key].append(
-                    np.linalg.norm(M_g, axis=(1, 2)) / np.sqrt(mod_dim * hps.gv_dim)
-                )
-
-                M_hist = np.asarray(self.M_norm_history[key])      # (logged_epochs, com_dim)
-                M_r_hist = np.asarray(self.M_r_norm_history[key])  # (logged_epochs, com_dim)
-                M_g_hist = np.asarray(self.M_g_norm_history[key])  # (logged_epochs, com_dim)
-
-                for ic in range(ahps.com_dim):
-                    axs[ia, 0].plot(
-                        M_hist[:, ic],
-                        marker="o",
-                        linestyle="-",
-                        c=colors[ioa],
-                        alpha=0.75,
-                    )
-                    axs[ia, 1].plot(
-                        M_r_hist[:, ic],
-                        marker="*",
-                        linestyle="-",
-                        c=colors[ioa],
-                        alpha=0.75,
-                    )
-                    axs[ia, 2].plot(
-                        M_g_hist[:, ic],
-                        marker="^",
-                        linestyle="-",
-                        c=colors[ioa],
-                        alpha=0.75,
-                    )
-
-            axs[ia, 0].set_ylabel(area_name)
-
-        axs[0, 0].set_title("M norm")
-        axs[0, 1].set_title("M_r norm")
-        axs[0, 2].set_title("M_g norm")
-
-        plt.tight_layout()
-        plt.savefig(f"{SAVE_DIR}/{self.name}_epoch{trainer.current_epoch}.png")
-        plt.close("all")
-
-        return {}
-    
 # ===== Visualizations ===== #
     
 class InferredRatesPlot:
@@ -979,34 +861,6 @@ class get_maximum_activity_units:
             session_units.append(units)
         pl_module.maximum_activity_units = lambda s, n_samples: {k: v[:n_samples] for k, v in session_units[s].items()}
     
-class get_conditions:
-    """
-    Extracts trial condition labels from metadata for condition-based visualizations.
-
-    Parses trial-level metadata to identify unique conditions and group trial indices.
-    Used by PSTH and communication plots to visualize activity patterns across conditions.
-    """
-    def __init__(self, run_steps=["valid"]):
-        self.name = "get_conditions"
-        self.run_steps = run_steps
-        self.ran = False
-
-    def run(self, trainer, pl_module, **kwargs):
-        if self.ran:
-            return
-        else:
-            self.ran = True
-            
-        batches, info_dict = pl_module.current_batch, pl_module.current_info
-
-        conditions = []
-        for s in range(len(info_dict)):
-            info_strings = info_dict[s]["instruction_outcome"]
-            categories, inverse_indices = np.unique(info_strings, return_inverse=True)
-            unique_indices = [np.where(inverse_indices == i)[0] for i in range(len(categories))]
-            conditions.append( (categories, unique_indices) )
-        pl_module.conditions = conditions 
-        
 class get_default_conditions:
     """
     Creates dummy condition structure when trial conditions are not available.

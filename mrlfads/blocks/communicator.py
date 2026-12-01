@@ -11,7 +11,6 @@ import torch.nn as nn
 import numpy as np
 from copy import deepcopy
 from omegaconf import OmegaConf
-from mrlfads.utils.common_utils import SaveModulatorVariables
 from mrlfads.utils.torch_utils import LowRankLinear
 
 class Communicator(nn.Module):

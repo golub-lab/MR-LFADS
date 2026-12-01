@@ -202,15 +202,6 @@ class SaveVariables:
     com_params: torch.Tensor = torch.empty(0)
     gv_params: torch.Tensor = torch.empty(0)
 
-@dataclass
-class SaveModulatorVariables:
-    """Container for storing modulated communication parameters."""
-    com_params:  torch.Tensor = torch.empty(0)
-    com_mod_params: torch.Tensor = torch.empty(0)
-    com_mod_r_params: torch.Tensor = torch.empty(0)
-    com_mod_g_params: torch.Tensor = torch.empty(0)
-
-
 # ===== Configuration and Path Utilities ===== #
     
 def replace_hps_str(string):

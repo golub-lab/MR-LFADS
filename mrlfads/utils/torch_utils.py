@@ -18,7 +18,7 @@ from torchmetrics import Metric
 from torch.distributions import MultivariateNormal as FullRankMultivariateNormal
 from torch.distributions.transforms import AffineTransform
 from torch.distributions import Independent, Normal, StudentT, kl_divergence
-from torch.optim.lr_scheduler import OneCycleLR, ReduceLROnPlateau
+from torch.optim.lr_scheduler import ReduceLROnPlateau
 
 import config.paths as path
 from mrlfads.run import load
