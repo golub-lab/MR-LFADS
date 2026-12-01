@@ -30,9 +30,22 @@ import matplotlib.pyplot as plt
 
 from scipy.ndimage import gaussian_filter1d
 import mrlfads.utils.visualization_utils as vis
-from mrlfads.evals.metrics import poisson_bits_per_spike_summary
+from mrlfads.evals.metrics import bits_per_spike_summary
 
-def plot_heldin_recon(model, indices=None, b=0, color='b', smooth=False, end=-1):
+def _predicted_means(area, output_params):
+    """Map an area's output parameters (batch, time, neurons * n_params) to predicted means.
+
+    Works for both output distributions: Poisson log-rates -> rates, Gaussian
+    (means, logvars) -> means.
+    """
+    dist = area.output_dist
+    return dist.compute_means(dist.unbind(output_params)).cpu().detach().numpy()
+
+def _time_slice(end):
+    """`end=-1` (the old default) or None plots every time step."""
+    return slice(None) if end is None or end == -1 else slice(None, end)
+
+def plot_heldin_recon(model, indices=None, s=0, b=0, color='b', smooth=False, end=None):
     """Plot reconstructed and ground-truth activity traces for selected neurons.
 
     Args:
@@ -41,51 +54,44 @@ def plot_heldin_recon(model, indices=None, b=0, color='b', smooth=False, end=-1)
             - None: plot the first five neurons in each area,
             - list: use the same neuron indices for all areas,
             - dict: map area name to a list of neuron indices.
-        b: Batch index to visualize.
+        s: Session index to visualize.
+        b: Batch (trial) index to visualize.
         color: Line color for reconstructed traces.
         smooth: If True, apply temporal smoothing to the true traces.
-        end: Final time index (exclusive) to plot.
+        end: Final time index (exclusive) to plot, or None for all time steps.
     """
+    ic_enc_seq_len = model.hparams.ic_enc_seq_len
+    ts = _time_slice(end)
 
-    hps = model.hparams
-    ic_enc_seq_len = hps.ic_enc_seq_len
-
-    # Neuron indices to plot
-    if isinstance(indices, type(None)):
-        indices = np.zeros(5)
+    # Neuron indices to plot, per area
+    if indices is None:
         indices_dict = {an: np.arange(5).astype(int) for an in model.area_names}
-    elif isinstance(indices, list):
-        indices_dict = {an: indices for an in model.area_names}
     elif isinstance(indices, dict):
         indices_dict = indices
+    else:
+        indices_dict = {an: list(indices) for an in model.area_names}
 
-    num_rows = len(indices)
+    num_rows = max(len(v) for v in indices_dict.values())
     num_cols = len(model.areas)
     fig, axs = plt.subplots(num_rows, num_cols, figsize=(3 * num_cols, 2 * num_rows), squeeze=False, sharex=True)
-    axs = axs.reshape(num_rows, num_cols)
     for ia, (area_name, area) in enumerate(model.areas.items()):
-        true = model.raw_batch[0].encod_data[area_name][:, ic_enc_seq_len:].cpu().detach().numpy()
-        recon = model.outputs[area_name][0].cpu().detach().numpy()
+        true = model.raw_batch[s].encod_data[area_name][:, ic_enc_seq_len:].cpu().detach().numpy()
+        recon = _predicted_means(area, model.outputs[area_name][s])
 
-        # Transform and smoothing
-        transform = area.output_dist.mean
         if smooth:
             smoothing_func = lambda x: gaussian_filter1d(x.astype(float), sigma=10)
         else:
             smoothing_func = lambda x: x
 
-        indices = indices_dict[area_name]
-        for j, nn in enumerate(indices):
-            true_processed = smoothing_func(true[b, :end, nn])
-            recon_processed = transform(torch.from_numpy(recon[b, :end, nn]))
-            axs[j, ia].plot(true_processed, color='k')
-            axs[j, ia].plot(recon_processed, color=color, linestyle='--')
+        for j, nn in enumerate(indices_dict[area_name]):
+            axs[j, ia].plot(smoothing_func(true[b, ts, nn]), color='k')
+            axs[j, ia].plot(recon[b, ts, nn], color=color, linestyle='--')
             vis.set_invisible(axs[j, ia])
             axs[j, ia].set_ylabel(f'Neuron {nn}')
 
     vis.common_col_title(fig, model.area_names, axs.shape)
 
-def plot_heldout_recon(model, s=0, b=0, color='b', smooth=False, end=-1):
+def plot_heldout_recon(model, s=0, b=0, color='b', smooth=False, end=None):
     """Plot reconstructed vs ground-truth activity for held-out neurons.
 
     Creates a multi-panel figure showing time-series traces for all held-out neurons
@@ -97,35 +103,28 @@ def plot_heldout_recon(model, s=0, b=0, color='b', smooth=False, end=-1):
         b: Batch (trial) index to visualize.
         color: Line color for reconstructed traces.
         smooth: If True, apply Gaussian smoothing (sigma=10) to ground-truth traces.
-        end: Final time index (exclusive) to plot, or -1 for all timesteps.
+        end: Final time index (exclusive) to plot, or None for all time steps.
     """
-    hps = model.hparams
-    ic_enc_seq_len = hps.ic_enc_seq_len
+    if len(model.hparams.hn_indices) == 0:
+        raise ValueError("Model was trained without held-out neurons (hn_indices is empty).")
+    ic_enc_seq_len = model.hparams.ic_enc_seq_len
+    ts = _time_slice(end)
 
-    idx_len = []
-    for area_name in model.area_names:
-        idx_len.append( len(model.hparams.hn_indices[area_name][s]) )
-
-    num_rows = max(idx_len)
+    num_rows = max(1, max(len(model.hparams.hn_indices[an][s]) for an in model.area_names))
     num_cols = len(model.areas)
     fig, axs = plt.subplots(num_rows, num_cols, figsize=(3 * num_cols, 2 * num_rows), squeeze=False)
     for ia, (area_name, area) in enumerate(model.areas.items()):
-        true = model.raw_batch[0].encod_data[area_name][:, ic_enc_seq_len:].cpu().detach().numpy()
-        recon = model.preds[area_name][0].cpu().detach().numpy()
+        true = model.raw_batch[s].encod_data[area_name][:, ic_enc_seq_len:].cpu().detach().numpy()
+        recon = _predicted_means(area, model.preds[area_name][s])  # columns follow hn_indices order
 
-        # Transform and smoothing
-        transform = area.output_dist.mean
         if smooth:
             smoothing_func = lambda x: gaussian_filter1d(x.astype(float), sigma=10)
         else:
             smoothing_func = lambda x: x
 
-        indices = model.hparams.hn_indices[area_name][s]
-        for j, nn in enumerate(indices):
-            true_processed = smoothing_func(true[b, :end, nn])
-            recon_processed = transform(torch.from_numpy(recon[b, :end, j]))
-            axs[j, ia].plot(true_processed, color='k')
-            axs[j, ia].plot(recon_processed, color=color, linestyle='--')
+        for j, nn in enumerate(model.hparams.hn_indices[area_name][s]):
+            axs[j, ia].plot(smoothing_func(true[b, ts, nn]), color='k')
+            axs[j, ia].plot(recon[b, ts, j], color=color, linestyle='--')
             vis.set_invisible(axs[j, ia])
             axs[j, ia].set_ylabel(f'Neuron {nn}')
 
@@ -229,12 +228,12 @@ def plot_qc(model):
     bps_holdout_matrix = np.zeros((num_sessions, num_areas))
 
     for s_idx, s in enumerate(sessions):
-        bps_heldin, bps_holdout = poisson_bits_per_spike_summary(
+        bps_heldin, bps_holdout = bits_per_spike_summary(
             model, reduction='mean', sess=s, batches=None
         )
         for a_idx, area_name in enumerate(model.area_names):
             bps_heldin_matrix[s_idx, a_idx] = bps_heldin[area_name]
-            bps_holdout_matrix[s_idx, a_idx] = bps_holdout[area_name]
+            bps_holdout_matrix[s_idx, a_idx] = bps_holdout.get(area_name, np.nan)
 
     # Calculate norms for inferred inputs and communication channels
     # Extract volumes (batch, time, channels) for each area

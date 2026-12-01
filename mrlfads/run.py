@@ -146,8 +146,14 @@ def run(
         if len(matching_idxs) == 1:
             return [base_dirs[matching_idxs[0]]]
 
-        import pdb; pdb.set_trace()
-        return base_dirs
+        if len(base_dirs) == 0:
+            raise FileNotFoundError(
+                f"No directory in {checkpoint_dir} matches overrides {patterns}"
+            )
+        raise RuntimeError(
+            f"Overrides {patterns} match {len(base_dirs)} directories in {checkpoint_dir}; "
+            "add overrides to pick one:\n" + "\n".join(map(str, base_dirs))
+        )
 
     # If a checkpoint directory is provided, locate the most recent checkpoint
     ckpt_path = checkpoint_override
@@ -220,6 +226,26 @@ def run(
         )
         return {'model': model, 'datamodule': datamodule, 'trainer': trainer}
 
+def _evaluate(model, datamodule, validate=True):
+    """Build a write-nothing trainer and optionally run one validation pass.
+
+    The trainer has no logger and no checkpointing, so nothing is written to the
+    current directory. `trainer.logged_metrics` is still filled by `validate`.
+    """
+    trainer = pl.Trainer(
+        accelerator="gpu" if torch.cuda.is_available() else "cpu",
+        devices=1,
+        logger=False,
+        enable_checkpointing=False,
+    )
+    model.eval()
+    if validate:
+        trainer.validate(model, datamodule=datamodule, verbose=False)
+        metrics = trainer.logged_metrics
+    else:
+        metrics = None
+    return trainer, metrics
+
 def load(
     config_path: str,
     validate: bool=True,
@@ -250,30 +276,18 @@ def load(
 
     # Switch to the `RUN_DIR` and load the model from checkpoint
     os.chdir(run_dir)
-    model, datamodule, ckpt = run(
-        str(config_path),
-        train = False,
-        checkpoint_dir = run_dir,
-        checkpoint_override = checkpoint_override,
-    )
-    os.chdir(CUR_DIR)
+    try:
+        model, datamodule, ckpt = run(
+            str(config_path),
+            train = False,
+            checkpoint_dir = run_dir,
+            checkpoint_override = checkpoint_override,
+        )
+    finally:
+        os.chdir(CUR_DIR)
 
-    # Get trainer
-    os.makedirs("lightning_logs", exist_ok=True)
-    if torch.cuda.is_available():
-        trainer = pl.Trainer(accelerator='gpu', devices=1)
-    else:
-        trainer = pl.Trainer(accelerator='cpu')
-    model.eval()
+    trainer, metrics = _evaluate(model, datamodule, validate)
 
-    # Run validation using the loaded trainer
-    if validate:
-        trainer.validate(model, datamodule=datamodule, verbose=False)
-        metrics = trainer.logged_metrics
-        shutil.rmtree("lightning_logs")
-    else:
-        metrics = None
-    
     # Return
     state_dict = {
         "model": model,
@@ -344,40 +358,33 @@ def load_from_hpsearch(
         if sub.is_dir() and dir_matches_overrides(sub.name, temp)
     ]
     
-    if not candidates: import pdb; pdb.set_trace()
-    elif len(candidates) > 1:
-        import pdb; pdb.set_trace()
-        
+    if len(candidates) == 0:
+        raise FileNotFoundError(f"No trial directory in {run_dir} matches {temp}")
+    if len(candidates) > 1:
+        raise RuntimeError(
+            f"{len(candidates)} trial directories in {run_dir} match {temp}; "
+            "add keys to `specified_hps` to pick one:\n"
+            + "\n".join(str(c) for c in candidates)
+        )
+
     sub = candidates[0]
     config_path = run_dir / sub / rel_config_path
 
     # Switch to the `RUN_DIR` and load the model from checkpoint
     os.chdir(run_dir)
-    model, datamodule, ckpt = run(
-        str(config_path),
-        overrides = {k:v for k, v in overrides.items() if k in derived_hps},
-        train = False,
-        checkpoint_dir = str(run_dir / sub),
-        checkpoint_override = checkpoint_override,
-    )
-    os.chdir(CUR_DIR)
+    try:
+        model, datamodule, ckpt = run(
+            str(config_path),
+            overrides = {k:v for k, v in overrides.items() if k in derived_hps},
+            train = False,
+            checkpoint_dir = str(run_dir / sub),
+            checkpoint_override = checkpoint_override,
+        )
+    finally:
+        os.chdir(CUR_DIR)
 
-    # Get trainer
-    os.makedirs("lightning_logs", exist_ok=True)
-    if torch.cuda.is_available():
-        trainer = pl.Trainer(accelerator='gpu', devices="auto",)
-    else:
-        trainer = pl.Trainer(accelerator='cpu')
-    model.eval()
+    trainer, metrics = _evaluate(model, datamodule, validate)
 
-    # Run validation using the loaded trainer
-    if validate:
-        trainer.validate(model, datamodule=datamodule, verbose=False)
-        metrics = trainer.logged_metrics
-    else:
-        metrics = None
-    shutil.rmtree("lightning_logs")
-    
     # Return
     state_dict = {
         "model": model,
