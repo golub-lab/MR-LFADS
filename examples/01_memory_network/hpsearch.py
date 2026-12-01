@@ -16,7 +16,8 @@ import config.paths as path
 from mrlfads.run import run
 
 # ---------- USER DEFINED PARAMETERS -----------
-PROJECT_STR = os.path.basename(os.getcwd())
+CUR_DIR = os.getcwd()  # folder containing main.yaml; run this script from there
+PROJECT_STR = os.path.basename(CUR_DIR)
 EXIST_PROJECT_STR = None
 HYPERPARAM_SPACE = {
     "seed": tune.grid_search([0, 1, 2]),
@@ -41,7 +42,8 @@ shutil.copyfile(__file__, RUN_DIR / Path(__file__).name)
 
 # Load initial configuration
 os.chdir(RUN_DIR)
-config_path = os.path.join(RUN_DIR, 'main.yaml')
+config_path = os.path.join(CUR_DIR, 'main.yaml')  # configs stay in the example folder;
+                                                  # run() copies them into each trial dir
 config_file = Path(config_path).expanduser()
 
 if not config_file.is_absolute():
@@ -56,8 +58,12 @@ with initialize_config_dir(version_base="1.1", config_dir=str(cfg_dir)):
 def trainable(overrides, config):
     trial_dir = train.get_context().get_trial_dir()
     os.chdir(trial_dir)
-    loss = run(config_path=config_path, overrides=overrides)
-    train.report({"loss": loss})
+    metrics = run(config_path=config_path, overrides=overrides)
+    # Select models by held-out neuron loss (see tutorials/03_Hyperparameter_Search.ipynb)
+    train.report({
+        "valid_hn": metrics.get("valid/hn", float("nan")),
+        "valid_recon": metrics.get("valid/recon", float("nan")),
+    })
 
 # Run the hyperparameter search
 run_config = air.RunConfig(

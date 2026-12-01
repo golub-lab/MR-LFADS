@@ -98,7 +98,7 @@ class BasicDataModule(pl.LightningDataModule):
 
         with h5py.File(filename, 'r') as file:
             
-            for session_idx in hps.session_idxs:
+            for seidx, session_idx in enumerate(hps.session_idxs):
                 group = file[str(session_idx)]
 
                 # Turn data into dictionary, then SessionAreaDataset
@@ -229,7 +229,11 @@ class BasicDataModule(pl.LightningDataModule):
                     info_strings.append(info_dict)
 
                 # Get SessionAreaDataset
-                session_dataset = SessionAreaDataset(area_data_dict, info_strings, ext_input_dict)
+                # Keyword arguments: SessionAreaDataset's third positional argument is `hps`, so
+                # passing ext_input_dict positionally silently dropped the photostim inputs
+                session_dataset = SessionAreaDataset(
+                    area_data_dict, info_strings, hps=hps, ext_input_dict=ext_input_dict, session_idx=seidx
+                )
                 if not hps.train_val_split_seed:
                     train_ds, val_ds = random_split(session_dataset, hps.p_split)
                 else:

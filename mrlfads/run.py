@@ -72,7 +72,8 @@ def run(
 
     Three modes of operation:
     1. Training mode (train=True): Runs trainer.fit(), optionally resuming from checkpoint_dir.
-       Returns None.
+       Returns a dict of the final-epoch logged metrics as floats (e.g. 'valid/hn',
+       'valid/recon'), so hyperparameter searches can report them.
     2. Evaluation mode (train=False, checkpoint_dir provided): Loads checkpoint and returns
        (model, datamodule, ckpt) tuple for inference.
     3. Dry-run mode (train=False, no checkpoint_dir): Instantiates model/datamodule/trainer
@@ -202,6 +203,7 @@ def run(
             datamodule=datamodule,
             ckpt_path=ckpt_path if checkpoint_dir else None,
         )
+        return {k: float(v) for k, v in trainer.callback_metrics.items()}
 
     # Evaluation-only flow: restore from checkpoint and return artifacts
     elif checkpoint_dir:

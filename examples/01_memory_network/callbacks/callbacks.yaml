@@ -3,7 +3,6 @@ on_init_end_calls:
   callbacks:
     - _target_: mrlfads.callbacks.get_maximum_activity_units
     - _target_: mrlfads.callbacks.get_default_conditions
-    - _target_: mrlfads.callbacks.proctor_preview_plot
     - _target_: mrlfads.callbacks.Log
       tags:
         - "lr-AdamW"

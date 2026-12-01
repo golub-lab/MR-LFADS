@@ -58,12 +58,19 @@
   make --version
   ```
 
-4. Modify `config/paths.py` and define the following paths to match your local environment:
+4. Create a `config/` folder in the repository root, containing a file `paths.py`:
    ```sh
+   mkdir config
+   touch config/paths.py
+   ```
+   Then define the following paths in `config/paths.py` to match your local environment:
+   ```python
    homepath = "/absolute/path/to/MR-LFADS"   # root directory of the repository
    datapath = "/absolute/path/to/data"       # directory for datasets
    resultpath = "/absolute/path/to/results"  # directory for training outputs
    ```
+   > **Note:** `config/` is listed in `.gitignore`, so your local paths are never committed.
+   > This step must be done before step 5, because `config` is installed as a package alongside `mrlfads`.
 
 5. Run the setup script (configures compilers and installs Python packages):
    ```sh

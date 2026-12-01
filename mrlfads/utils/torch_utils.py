@@ -386,6 +386,41 @@ class MultivariateNormal(nn.Module):
                 raise ValueError()
         return kls
 
+# ----- Goodness-of-fit helpers shared by Poisson and Gaussian ----- #
+#
+# Two scores are provided by each output distribution:
+#
+# pseudo_r2   Deviance-based R^2:  1 - D(model) / D(null)
+#             D is the deviance (2 x log-likelihood gap to the saturated model), which is
+#             always >= 0. The null predicts each neuron's mean over trials and time.
+#             For a Gaussian with fixed variance the deviance is the squared error, so
+#             this reduces to the classical 1 - SSE/SST (same as mr5's pseudo_r2).
+#             Range: 1 = perfect, 0 = no better than the per-neuron mean, < 0 = worse.
+#
+# mcfadden_r2 Likelihood-ratio R^2:  1 - NLL(model) / NLL(null)
+#             Uses the full NLL of the fitted output distribution. The null is the mean
+#             over `null_dims` (default: trials, i.e. the PSTH null). Well defined for
+#             Poisson (NLL >= 0). For a Gaussian the NLL of a density can be negative,
+#             so the ratio is not bounded; prefer pseudo_r2 for continuous data.
+#
+# Both reduce as a ratio of sums: 'mean' sums over everything and returns a float;
+# 'neuron' sums over (batch, time) and returns a numpy array of shape (neurons,).
+
+def _ratio_r2(loss_model, loss_null, reduction="mean"):
+    """Return 1 - sum(loss_model) / sum(loss_null), over all elements or per neuron."""
+    if reduction == "mean":
+        return (1 - loss_model.sum() / loss_null.sum()).item()
+    elif reduction == "neuron":
+        r2 = 1 - loss_model.sum(dim=(0, 1)) / loss_null.sum(dim=(0, 1))
+        return r2.detach().cpu().numpy()
+    raise ValueError(f"Unknown reduction {reduction!r}; expected 'mean' or 'neuron'.")
+
+def _poisson_deviance(y, mu, eps=1e-8):
+    """Elementwise Poisson deviance 2 * [y log(y/mu) - (y - mu)], with 0 log 0 = 0."""
+    mu = mu.clamp_min(eps)
+    return 2 * (torch.xlogy(y, y / mu) - (y - mu))
+
+
 class Poisson:
     """Poisson distribution for spike count data with log-input parameterization."""
     def __init__(self):
@@ -413,60 +448,31 @@ class Poisson:
     def compute_means(self, output_params):
         return torch.exp(output_params[..., 0])
     
-    def pseudo_r2(self, data, output_params, eps=1e-12, reduction='mean'):
-        nll_model = self(data, output_params)
-        nll_null = F.poisson_nll_loss(
-            data,
-            torch.mean(
-                data.to(torch.float), dim=(0, 1), keepdim=True).repeat(
-                    *list(data.shape[:2]) + [1]
-                ) + eps,
-            full=True,
-            reduction="none",
-        )
-        
-        r2 = (1 - nll_model / nll_null)
-        
-        if reduction == 'mean':
-            return r2.mean().item()
-        elif reduction == 'neuron':
-            return r2.mean(dim=(0,1)).cpu().detach().numpy()
-        else:
-            raise ValueError()
-
-    def mcfadden_r2(self, data, output_params, reduction='mean', null_dims=(0)):
-        
+    def pseudo_r2(self, data, output_params, reduction="mean", eps=1e-8):
+        """Deviance R^2 against a per-neuron constant-rate null (see module notes above)."""
         data = data.to(torch.float)
-
-        nll_model = F.poisson_nll_loss(
-            input=output_params.exp(),
-            target=data,
-            log_input=False,
-            full=True,
-            reduction="none",
+        rates = self.compute_means(self.unbind(output_params))
+        rates_null = data.mean(dim=(0, 1), keepdim=True).expand_as(data)
+        return _ratio_r2(
+            _poisson_deviance(data, rates, eps),
+            _poisson_deviance(data, rates_null, eps),
+            reduction,
         )
-        
-        batch_size, time_size = data.shape[:2]
-        output_null = torch.mean(data, dim=null_dims, keepdim=True)
-        output_null = output_null.expand_as(output_params)
 
+    def mcfadden_r2(self, data, output_params, reduction="mean", null_dims=(0,), eps=1e-8):
+        """Likelihood-ratio R^2 against the mean over `null_dims` (default: PSTH null)."""
+        data = data.to(torch.float)
+        nll_model = self(data, output_params)
+        rates_null = data.mean(dim=null_dims, keepdim=True).clamp_min(eps).expand_as(data)
         nll_null = F.poisson_nll_loss(
-            input=output_null,
-            target=data,
-            log_input=False,
+            torch.log(rates_null),
+            data,
+            log_input=True,
             full=True,
             reduction="none",
         )
-        mask = nll_null > 0
-        
-        if reduction == 'mean':
-            r2 = (1 - (nll_model * mask).mean() / (nll_null * mask).mean())
-            return r2.item()
-        elif reduction == 'neuron':
-            r2 = (1 - (nll_model * mask).mean(dim=(0,1)) / (nll_null * mask).mean(dim=(0,1)))
-            return r2.cpu().detach().numpy()
-        else:
-            raise ValueError()
+        return _ratio_r2(nll_model, nll_null, reduction)
+
         
 class Gaussian:
     """Gaussian distribution with mean and log-variance parameters."""
@@ -492,75 +498,46 @@ class Gaussian:
     def compute_means(self, output_params):
         return output_params[..., 0]
     
-    def pseudo_r2(self, data, output_params):
-        nll_model = self(data, output_params)
-        mean_null = data.mean(dim=(0,1), keepdim=True)
-        var_null = data.var(dim=(0,1), keepdim=True).clamp_min(1e-8)
-        
-        nll_null = F.gaussian_nll_loss(
-            input=mean_null.expand_as(data),
-            target=data,
-            var=var_null.expand_as(data),
-            full=True,
-            reduction="none",
-        )
-        return (1 - nll_model.mean() / nll_null.mean()).item()
+    def pseudo_r2(self, data, output_params, reduction="mean"):
+        """Deviance R^2 (= 1 - SSE/SST on the means) against a per-neuron mean null."""
+        data = data.to(torch.float)
+        means = self.compute_means(self.unbind(output_params))
+        means_null = data.mean(dim=(0, 1), keepdim=True).expand_as(data)
+        return _ratio_r2((data - means) ** 2, (data - means_null) ** 2, reduction)
 
     def mcfadden_r2(
         self,
         data,
         output_params,
-        reduction='mean',
+        reduction="mean",
         null_dims=(0,),
         use_data_vars=False,
     ):
+        """Likelihood-ratio R^2 against the mean over `null_dims` (default: PSTH null).
+
+        The null variance is the model's own predicted variance (`use_data_vars=False`)
+        or the data variance over `null_dims` (`use_data_vars=True`). Gaussian NLLs can
+        be negative, so this score is not bounded; prefer `pseudo_r2`.
+        """
         data = data.to(torch.float)
-        means, logvars = torch.chunk(output_params, 2, dim=-1)
+        means, logvars = torch.unbind(self.unbind(output_params), dim=-1)
         vars = torch.exp(logvars)
 
-        # Model NLL
         nll_model = F.gaussian_nll_loss(
-            input=means,
-            target=data,
-            var=vars,
-            full=True,
-            reduction="none",
+            input=means, target=data, var=vars, full=True, reduction="none",
         )
 
-        # null model
-        mean_null = torch.mean(data, dim=null_dims, keepdim=True)
-        mean_null = mean_null.expand_as(means)
-
-        # variance has two options
-        if not use_data_vars:
+        mean_null = data.mean(dim=null_dims, keepdim=True).expand_as(data)
+        if use_data_vars:
+            var_null = data.var(dim=null_dims, keepdim=True, unbiased=False)
+            var_null = var_null.clamp_min(1e-8).expand_as(data)
+        else:
             var_null = vars
-        else:
-            var_null = torch.var(data, dim=null_dims, keepdim=True, unbiased=False)
-            var_null = var_null.expand_as(means)
-
         nll_null = F.gaussian_nll_loss(
-            input=mean_null,
-            target=data,
-            var=var_null,
-            full=True,
-            reduction="none",
+            input=mean_null, target=data, var=var_null, full=True, reduction="none",
         )
+        return _ratio_r2(nll_model, nll_null, reduction)
 
-        mask = nll_null > 0
-
-        if reduction == 'mean':
-            r2 = 1 - (nll_model * mask).mean() / (nll_null * mask).mean()
-            return r2.item()
-
-        elif reduction == 'neuron':
-            r2 = 1 - (
-                (nll_model * mask).mean(dim=(0, 1)) /
-                (nll_null * mask).mean(dim=(0, 1))
-            )
-            return r2.detach().cpu().numpy()
-
-        else:
-            raise ValueError()
     
 # ===== Metrics ===== #
 
