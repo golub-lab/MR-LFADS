@@ -10,6 +10,7 @@ Core classes:
 """
 import os
 import h5py
+import shutil
 import torch
 import numpy as np
 import pytorch_lightning as pl
@@ -117,14 +118,17 @@ class BasicDataModule(pl.LightningDataModule):
 
                     # Limits
                     batch_dim = len(arr) if not hps.batch_lim else min([hps.batch_lim, len(arr)])
+                    # Neuron selection starts fresh for every area (indices are per-area)
+                    all_neurons = np.arange(arr.shape[-1]).astype(int)
                     if not hps.nn_lim:
-                        self.included_neurons = np.arange(arr.shape[-1]).astype(int)
+                        self.included_neurons = all_neurons
+                    elif hps.nn_select == 'maximum':
+                        # nn_lim neurons with the largest std over trials and time,
+                        # kept in their original order
+                        fluctuations = np.std(arr, axis=(0, 1))
+                        self.included_neurons = np.sort(np.argsort(fluctuations)[::-1][:hps.nn_lim])
                     else:
-                        if hps.nn_select == 'maximum':
-                            fluctuations = np.std(arr, axis=(0, 1))
-                            self.included_neurons = self.included_neurons[np.flip(np.argsort(fluctuations))][:hps.nn_lim]
-                        else:
-                            self.included_neurons = self.included_neurons[:hps.nn_lim] # take first nn_lim ones
+                        self.included_neurons = all_neurons[:hps.nn_lim] # take first nn_lim ones
 
                     # Apply neuron mask if specified for this area
                     if hps.nn_mask_dict and label_area_name in hps.nn_mask_dict:

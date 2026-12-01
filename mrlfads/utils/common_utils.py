@@ -25,6 +25,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 import torch.nn.functional as F
 
+from scipy.ndimage import gaussian_filter1d
 from sklearn.cross_decomposition import CCA
 from sklearn.preprocessing import PolynomialFeatures, StandardScaler
 from sklearn.metrics import r2_score

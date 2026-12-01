@@ -169,6 +169,12 @@ def run(
         ckpt_pattern = os.path.join(base_dir, "lightning_checkpoints", "*.ckpt")
         candidates = glob(ckpt_pattern)
         # ckpt_path = next((p for p in candidates if p.endswith("last.ckpt")), None)
+        if len(candidates) == 0:
+            raise FileNotFoundError(
+                f"No checkpoints found: nothing matches {ckpt_pattern}. "
+                "Check checkpoint_dir, or that training saved checkpoints "
+                "(ModelCheckpoint dirpath: lightning_checkpoints)."
+            )
         if ckpt_path is None:
             # ckpt_path = max(candidates, key=os.path.getctime) # this is wrong
             def epoch_key(p):
@@ -194,15 +200,21 @@ def run(
 
     # Training flow
     if train:
-        trainer = instantiate(
-            config.trainer,
-            callbacks=[instantiate(c) for c in config.callbacks.values()],
-            logger=[instantiate(lg) for lg in config.logger.values()],
+        # Defaults only fill in keys the `trainer:` section of the config leaves out;
+        # anything set in the config (e.g. gradient_clip_val) takes precedence.
+        trainer_defaults = dict(
             accelerator="gpu",
             devices="auto",
             gradient_clip_val=0.5,
             gradient_clip_algorithm="value",
             num_sanity_val_steps=0,
+        )
+        trainer_kwargs = {k: v for k, v in trainer_defaults.items() if k not in config.trainer}
+        trainer = instantiate(
+            config.trainer,
+            callbacks=[instantiate(c) for c in config.callbacks.values()],
+            logger=[instantiate(lg) for lg in config.logger.values()],
+            **trainer_kwargs,
         )
         trainer.fit(
             model=model,
