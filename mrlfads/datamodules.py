@@ -47,7 +47,7 @@ class BasicDataModule(pl.LightningDataModule):
         - session_area_dict: Specify per-session areas or group sub-areas
         - info_keys: Generate synthetic metadata from custom functions
         - ragged_args: Support variable-length trials
-    See tutorials/datamodule_advanced_usage.ipynb for examples.
+    See tutorials/02_Dataset_Preparation.ipynb for the expected data format.
     """
     
     def __init__(

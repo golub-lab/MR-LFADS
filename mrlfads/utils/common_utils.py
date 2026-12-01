@@ -46,10 +46,13 @@ import config.paths as path
 # ===== Main Classes ===== #
 class CoordinatedDropout:
     """
-    Implements coordinated dropout by masking neurons consistently across time.
+    Implements coordinated dropout (Keshtkaran & Pandarinath, 2019).
 
-    Masks entire neurons (across all timesteps) rather than individual timepoints,
-    preserving temporal structure during training. Scales remaining values by 1/(1-rate).
+    During training, each input entry (trial, time step, neuron) after the first
+    `ic_enc_seq_len` steps is dropped independently with probability `cd_rate`, and
+    the kept entries are scaled by 1/(1-rate). The reconstruction loss is then
+    back-propagated only through the dropped entries, so the model cannot learn to
+    copy its inputs to its outputs.
     """
     def __init__(self, hparams):
         self.hparams = hparams

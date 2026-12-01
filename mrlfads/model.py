@@ -15,7 +15,9 @@ Architecture:
   - Communicator: Inter-regional message passing between areas
 
 Reference:
-    https://openreview.net/forum?id=O14GjxDAt3
+    Liu, Sacks & Golub. "Accurate Identification of Communication Between Multiple
+    Interacting Neural Populations." ICML 2025.
+    https://arxiv.org/abs/2506.19094 (OpenReview: https://openreview.net/forum?id=O14GjxDAt3)
 """
 import os
 import torch
@@ -899,36 +901,46 @@ class SRLFADS(nn.Module):
             ic_prior: Prior module for the initial condition latent variables.
             co_prior: Prior module for inferred inputs.
             com_prior: Prior module for communication messages.
-            readin: Feedforward layers used to embed observed data.
-            readout: Feedforward layers used to reconstruct observed data.
-            output_dist: Modules defining the output probability distribution
-                over neuronal activity.
+            readin: One read-in layer per session (nn.ModuleList), mapping that
+                session's neurons to `data_dim`.
+            readout: One read-out layer per session (nn.ModuleList), mapping
+                factors to that session's output parameters
+                (`num_neurons[s] * output_dist.n_params`).
+            output_dist: Output distribution object (`torch_utils.Poisson` or
+                `torch_utils.Gaussian`) over neuronal activity.
 
         Keyword Args:
-            num_neurons (int): Number of neurons in the area.
-            data_dim (int): Dimensionality of the observed data.
+            num_neurons (dict): Session key -> number of neurons in this area for
+                that session (converted to a list in session order).
+            data_dim (int): Dimensionality of the read-in embedding.
             ext_input_dim (int): Dimensionality of external inputs.
             co_dim (int): Dimensionality of inferred inputs.
             ic_dim (int): Dimensionality of the initial condition latent state.
             fac_dim (int): Dimensionality of latent factors.
-            com_dim (int): Dimensionality of communication messages.
+            com_dim (int): Dimensionality of each incoming communication channel
+                (one channel per other area).
 
             ic_enc_dim (int): Hidden size of the bidirectional GRU used for
                 encoding the initial condition.
-            ci_enc_dim (int): Hidden size of the unidirectional GRU used to encode
-                inputs to the controller.
+            ci_enc_dim (int): Hidden size of the GRU that encodes controller
+                inputs (split in half per direction when `ci_enc_type` is
+                'bidirectional').
+            ci_enc_type (str): 'unidirectional' (default, causal) or 'bidirectional'.
+            ci_lag (int): Time steps by which controller inputs are delayed.
             con_dim (int): Hidden size of the controller network.
             gen_dim (int): Hidden size of the generator network.
 
             seq_len (int): Length of the input data sequences (trial duration).
-            ic_enc_seq_len (int): Number of time steps used to infer the initial
-                condition. Must be greater than zero.
+            ic_enc_seq_len (int): Number of leading time steps used only to infer
+                the initial condition; outputs cover the remaining
+                `seq_len - ic_enc_seq_len` steps. If 0, the whole trial is used
+                (acausal initial-condition inference).
 
             kl_ic_scale (float): KL divergence weight for initial condition
                 latents.
             kl_co_scale (float): KL divergence weight for inferred inputs.
             kl_com_scale (float): KL divergence weight for communication messages.
-            kl_gv_scale (float): KL divergence weight for global variables.
+            l2_scale (float): L2 weight on recurrent GRU kernels.
         """
         super().__init__()
         
@@ -1005,7 +1017,12 @@ class SRLFADS(nn.Module):
         raise NotImplementedError
 
     def l2(self):
-        """Compute L2 regularization penalty on recurrent kernels and communicator weights."""
+        """Compute the L2 penalty on recurrent GRU kernels, normalized by their size.
+
+        Covers the generator, the controller, and the IC and CI encoder GRUs (as in
+        the paper, only recurrent weights are penalized). The communicator's `l2()`
+        currently returns 0, so communication weights are not penalized.
+        """
         hps = self.hparams
         
         recurrent_kernels_and_weights = [

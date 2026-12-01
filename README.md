@@ -1,5 +1,5 @@
 <h2 align="center">
-  Multi-Region Latent Factors via Dynamical Systems Analysis
+  Multi-Region Latent Factor Analysis via Dynamical Systems (MR-LFADS)
 </h2>
 
   Neural recording technologies now enable simultaneous recording of population activity across many brain regions, motivating the development of data-driven models of communication between brain regions. However, existing models can struggle to disentangle the sources that influence recorded neural populations, leading to inaccurate portraits of inter-regional communication. Here, we introduce Multi-Region Latent Factor Analysis via Dynamical Systems (MR-LFADS), a sequential variational autoencoder designed to disentangle inter-regional communication, inputs from unobserved regions, and local neural population dynamics. In our paper [1], we showed that MR-LFADS outperforms existing approaches at identifying communication across dozens of simulations of task-trained multi-region networks. We also showed that, when applied to large-scale electrophysiology, MR-LFADS predicts brain-wide effects of circuit perturbations that were held out during model fitting. These validations on synthetic and real neural data position MR-LFADS as a promising tool for discovering principles of brain-wide information processing.
@@ -85,7 +85,7 @@ See `tutorials/` for step-by-step instructions on how to prepare your dataset, c
 <!-- LICENSE -->
 ## License
 
-See LICENCE file.
+See the LICENSE file.
 
 <!-- CONTACT -->
 ## Contact
@@ -93,4 +93,18 @@ See LICENCE file.
 For questions or feedback, please contact: belleliu@uw.edu
 
 ## Reference
-[1] Belle Liu, Jacob Sacks, and Matthew D. Golub. "Multi-Region Latent Factors via Dynamical Systems Analysis." ICML 2025. https://arxiv.org/abs/2506.19094
+[1] Belle Liu, Jacob Sacks, and Matthew D. Golub. "Accurate Identification of Communication Between Multiple Interacting Neural Populations." *Proceedings of the 42nd International Conference on Machine Learning (ICML)*, 2025. https://arxiv.org/abs/2506.19094
+
+If you use MR-LFADS, please cite:
+
+```bibtex
+@inproceedings{liu2025mrlfads,
+  title     = {Accurate Identification of Communication Between Multiple Interacting Neural Populations},
+  author    = {Liu, Belle and Sacks, Jacob and Golub, Matthew D.},
+  booktitle = {Proceedings of the 42nd International Conference on Machine Learning},
+  series    = {Proceedings of Machine Learning Research},
+  volume    = {267},
+  year      = {2025},
+  url       = {https://arxiv.org/abs/2506.19094}
+}
+```

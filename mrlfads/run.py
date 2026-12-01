@@ -268,7 +268,8 @@ def load(
     Load trained model from checkpoint with optional validation pass.
 
     Loads model/datamodule from config and most recent checkpoint in the same directory.
-    Optionally copies to /scratch to avoid read-only filesystem issues in CodeOcean.
+    With `to_scratch=True`, the run folder is first copied to `<homepath>/scratch/` and
+    loaded from there, for result folders on read-only filesystems.
     Returns dict with model, datamodule, trainer, validation metrics, and checkpoint.
     """
     # Get config path
@@ -276,8 +277,8 @@ def load(
     config_path = Path(config_path)
     run_dir = str(config_path.parent.parent)
     foldername = config_path.parent.parent.name
-    
-    # Copy config to results to avoid read-only issues specific to CodeOcean
+
+    # Optionally copy the run folder to a writable location (read-only result folders)
     if to_scratch:
         new_dir = os.path.join(path.homepath, 'scratch', foldername)
         copy_tree(run_dir, new_dir)
@@ -323,7 +324,8 @@ def load_from_hpsearch(
     """
     Load model from Ray Tune hyperparameter search results by matching override patterns.
 
-    Designed for results from exec_grid.py where Ray Tune creates subdirectories with
+    Designed for results from a Ray Tune grid search (e.g. examples/01_memory_network/hpsearch.py),
+    where Ray Tune creates subdirectories with
     key=value naming (e.g., "trainable_abc_model_lr_init=0.001,model_gen_dim=50").
     Searches run_dir for subdirectory matching specified_hps, then loads config and
     checkpoint with derived_hps applied as overrides.
@@ -346,12 +348,14 @@ def load_from_hpsearch(
         )
 
     Note: Dots in keys are replaced with underscores in directory names (Ray convention).
+    With `to_scratch=True`, run_dir is first copied to `<homepath>/scratch/` (for
+    read-only result folders).
     """
     # Get config path
     CUR_DIR = os.getcwd()
     run_dir = Path(run_dir)
-    
-    # Copy config to results to avoid read-only issues specific to CodeOcean
+
+    # Optionally copy the run folder to a writable location (read-only result folders)
     foldername = run_dir.name
     if to_scratch:
         new_dir = os.path.join(path.homepath, 'scratch', foldername)
