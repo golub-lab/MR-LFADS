@@ -50,7 +50,7 @@ areas_params:
     A0:
         # Data
         num_neurons:
-          n0: 64
+          n0: 512
         ext_input_dim: 0
     
         # Architecture
@@ -110,7 +110,7 @@ areas_params:
     A1:
         # Data
         num_neurons:
-          n0: 64
+          n0: 512
         ext_input_dim: 0
     
         # Architecture
@@ -170,7 +170,7 @@ areas_params:
     A2:
         # Data
         num_neurons:
-          n0: 64
+          n0: 512
         ext_input_dim: 0
     
         # Architecture

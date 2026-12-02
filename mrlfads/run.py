@@ -350,7 +350,7 @@ def load_from_hpsearch(
     """
     Load model from Ray Tune hyperparameter search results by matching override patterns.
 
-    Designed for results from a Ray Tune grid search (e.g. examples/01_memory_network/hpsearch.py),
+    Designed for results from a Ray Tune grid search (e.g. examples/01_delayed_memory/hpsearch.py),
     where Ray Tune creates subdirectories with
     key=value naming (e.g., "trainable_abc_model_lr_init=0.001,model_gen_dim=50").
     Searches run_dir for subdirectory matching specified_hps, then loads config and

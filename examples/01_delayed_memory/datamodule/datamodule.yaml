@@ -1,6 +1,6 @@
 _target_: mrlfads.datamodules.BasicDataModule
 
-filename: memory_network_icml2025
+filename: ircb_delayed_memory_gaussian
 session_idxs:
     - 0
     

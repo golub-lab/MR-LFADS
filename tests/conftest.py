@@ -1,9 +1,10 @@
 """Shared setup for the tests.
 
-The tests train the memory-network example on the delayed-memory task from the
-IRCB '26 benchmark (https://huggingface.co/datasets/ircb/IRCB-26). Only its
-validation split is used (about 130 MB). It is downloaded once into
-`$MRLFADS_TEST_CACHE` (default `~/.cache/mrlfads`) and reused afterwards.
+The tests train the example in examples/01_delayed_memory on the delayed-memory
+task from the IRCB '26 benchmark (https://huggingface.co/datasets/ircb/IRCB-26).
+To keep the download small, only its validation split is used (about 130 MB). It
+is downloaded once into `$MRLFADS_TEST_CACHE` (default `~/.cache/mrlfads`) and
+reused afterwards.
 
 mrlfads reads its data and result folders from `config/paths.py`, which each user
 creates locally (see README, step 4). So that the tests never touch those folders,
@@ -21,18 +22,17 @@ import pytest
 os.environ.setdefault("MPLBACKEND", "Agg")
 
 REPO = Path(__file__).resolve().parents[1]
-EXAMPLE_CONFIG = REPO / "examples" / "01_memory_network" / "main.yaml"
+EXAMPLE_CONFIG = REPO / "examples" / "01_delayed_memory" / "main.yaml"
 CACHE_DIR = Path(os.environ.get("MRLFADS_TEST_CACHE", Path.home() / ".cache" / "mrlfads"))
-DATASET = "ircb_delayed_memory_gaussian"
+from mrlfads.download import dataset_name  # noqa: E402  (does not import config.paths)
+
+DATASET = dataset_name("delayed_memory", "gaussian")
 
 N_TIME = 30  # time steps per trial used by the tests (the data has 200)
-NN_LIM = 64  # the data has 512 neurons per area; the example config expects 64
 
 # Small, fast settings for the memory-network example config. Training on the CPU
 # is only meant for these tests; real training needs a CUDA GPU.
 OVERRIDES = {
-    "datamodule.filename": DATASET,
-    "+datamodule.nn_lim": NN_LIM,
     "+datamodule.time_dim": N_TIME,
     "+model.do_compile": False,
     "model.seq_len": N_TIME,

@@ -82,30 +82,24 @@
    `torch.compile` at `gcc`/`g++`. To install only the core package instead, run
    `pip install -e .`; the extras are `[hpsearch]`, `[notebooks]` and `[dev]`.
 
-6. (Optional) Run the tests:
+6. Download the example dataset, the Delayed-Memory task from the
+   [IRCB '26 benchmark](https://huggingface.co/datasets/ircb/IRCB-26) (about 1.3 GB):
+   ```sh
+   python -m mrlfads.download delayed_memory
+   ```
+   This writes `ircb_delayed_memory_gaussian/` (for fitting) and
+   `ircb_delayed_memory_gaussian_test/` (test trials with the ground truth) under your
+   `datapath`. The tutorials use both.
+
+7. (Optional) Run the tests:
    ```sh
    pip install -e ".[dev]"
    pytest
    ```
-   The tests download the validation split of the IRCB '26 delayed-memory task
-   (about 130 MB, cached in `~/.cache/mrlfads`) and train the example model on it for one
-   epoch. On a machine with a CUDA GPU, they also check that training runs on the GPU.
-   (They train on the CPU as well, which is only meant for testing; real training needs
-   a GPU.)
-
-### Benchmark data
-
-`mrlfads.download` fetches a task from the
-[IRCB '26 benchmark](https://huggingface.co/datasets/ircb/IRCB-26) and converts it to
-the MR-LFADS format, as `<datapath>/ircb_<task>_<obs>/data.h5`:
-```sh
-python -m mrlfads.download delayed_memory --obs gaussian
-```
-Use the folder name (here `ircb_delayed_memory_gaussian`) as `filename` in the datamodule
-config. The number of neurons varies by task (512 per area for delayed memory, versus 64
-in `examples/01_memory_network`), so either set `num_neurons` in the model config to
-match, or add `nn_lim: 64` to the datamodule config to keep the 64 most variable neurons
-per area. Run `python -m mrlfads.download --help` for the other tasks and options.
+   The tests download the validation split of the Delayed-Memory task (about 130 MB,
+   cached in `~/.cache/mrlfads`) and train the example model on it for one epoch. On a
+   machine with a CUDA GPU, they also check that training runs on the GPU. (They train
+   on the CPU as well, which is only meant for testing; real training needs a GPU.)
 
 <!-- TUTORIAL -->
 ## Tutorial

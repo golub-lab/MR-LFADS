@@ -16,7 +16,7 @@ seaborn==0.12.2
 imageio==2.33.1
 tensorboard==2.14.0
 
-# Hyperparameter search (examples/01_memory_network/hpsearch.py)
+# Hyperparameter search (examples/01_delayed_memory/hpsearch.py)
 ray[tune,train]==2.9.1
 
 # Tutorials
