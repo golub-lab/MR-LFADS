@@ -11,7 +11,7 @@ from mrlfads.run import run
 CUR_DIR = os.getcwd()
 PROJECT_STR = os.path.basename(CUR_DIR)
 EXIST_PROJECT_STR = None
-OVERWRITE = isinstance(EXIST_PROJECT_STR, type(None))
+OVERWRITE = EXIST_PROJECT_STR is None
 # ----------------------------------------------
 
 # Name RUN directory

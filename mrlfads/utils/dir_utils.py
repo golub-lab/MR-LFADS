@@ -2,7 +2,6 @@
 Directory and file I/O utilities.
 """
 import os
-import time
 import fnmatch
 import pickle
 import numpy as np

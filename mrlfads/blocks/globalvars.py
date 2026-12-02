@@ -8,11 +8,8 @@ Classes:
 """
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
-import numpy as np
 
 from mrlfads.utils.common_utils import HParams
-from mrlfads.utils.torch_utils import GRUBase, BiGRUBase, ScaledLinear
 
 class EmptyGlobalVar(nn.Module):
     """Placeholder global variable module (returns zeros).

@@ -4,8 +4,11 @@ Summary metrics
 ---------------
 fit_metrics:
     Aggregate reconstruction and fit metrics into a summary dictionary.
+bits_per_spike_summary:
+    Bits-per-spike for held-in and held-out neurons across all areas, using each
+    area's output distribution (Poisson or Gaussian).
 poisson_bits_per_spike_summary:
-    Compute bits-per-spike for held-in and held-out neurons across all areas.
+    Same, but always Poisson (kept for backward compatibility).
 
 Helper functions
 ----------------
@@ -22,22 +25,13 @@ volume:
     Extract communication and inferred-input volumes from model over batch and time.
 """
 
-import os
 import math
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 import numpy as np
-import networkx as nx
-import seaborn as sns
-import matplotlib.cm as cm
-import matplotlib.pyplot as plt
-import matplotlib.gridspec as gridspec
 
-from copy import deepcopy
-from scipy.spatial.distance import cosine, jensenshannon
+from scipy.spatial.distance import cosine
 
-from mrlfads.utils.common_utils import PolyRegression
 
 # ========== Summary metrics ========== #
 
@@ -46,6 +40,9 @@ def fit_metrics(model, metrics):
 
     Extracts total/reconstruction/holdout loss, normalized KL terms,
     and bits-per-spike across areas for held-in and held-out neurons.
+    Bits-per-spike uses each area's output distribution: Poisson areas use
+    `poisson_bits_per_spike` (bits per spike), Gaussian areas use
+    `gaussian_bits_per_spike` (bits per observation).
 
     Args:
         model: `MRLFADS` class.
@@ -53,23 +50,68 @@ def fit_metrics(model, metrics):
 
     Returns:
         res: Dict containing scalar loss components and mean bits-per-spike metrics.
+            Held-out entries are NaN if the model has no held-out neurons.
     """
-
-    hps = model.hparams
-    bps_in, bps_out = poisson_bits_per_spike_summary(model)
+    bps_in, bps_out = bits_per_spike_summary(model)
+    has_heldout = len(model.hparams.hn_indices) > 0
     res = {
         'total_loss': (
             metrics['valid/recon'] + metrics['valid/kl/u'] +\
             metrics['valid/kl/m'] + metrics['valid/l2']
         ).item(),
         'heldin_recon_loss': metrics['valid/recon'].item(),
-        'heldout_recon_loss': metrics['valid/hn'].item(),
+        'heldout_recon_loss': metrics['valid/hn'].item() if has_heldout else np.nan,
         'kl_u_loss': metrics['valid/kl/u'].item(), # already multipled by its scale value
         'kl_m_loss': metrics['valid/kl/m'].item(),
         'heldin_bps': np.mean(list(bps_in.values())),
-        'heldout_bps': np.mean(list(bps_out.values())),
+        'heldout_bps': np.mean(list(bps_out.values())) if has_heldout else np.nan,
     }
     return res
+
+def bits_per_spike_summary(model, reduction='mean', sess=0, batches=None):
+    """Compute bits-per-spike for held-in and held-out neurons across all areas.
+
+    Dispatches on each area's output distribution: `poisson_bits_per_spike` for
+    Poisson areas (identical to `poisson_bits_per_spike_summary`) and
+    `gaussian_bits_per_spike` for Gaussian areas.
+
+    Args:
+        model: MRLFADS model instance.
+        reduction: 'mean' for scalar per area, 'neuron' for per-neuron array.
+        sess: Session index to evaluate.
+        batches: List of batch indices to use, or None for all batches.
+
+    Returns:
+        bps_heldin: Dict mapping area name to bits-per-spike for held-in neurons.
+        bps_heldout: Dict mapping area name to bits-per-spike for held-out neurons
+            (empty if the model has no held-out neurons).
+    """
+    has_heldout = len(model.hparams.hn_indices) > 0
+    ic_enc_seq_len = model.hparams.ic_enc_seq_len
+    bps_heldin, bps_heldout = {}, {}
+    for area_name, area in model.areas.items():
+        dist_name = area.output_dist.name
+        if dist_name == 'poisson':
+            bps_func = lambda y, p: poisson_bits_per_spike(y, p, reduction=reduction, log_input=True)
+        elif dist_name == 'gaussian':
+            bps_func = lambda y, p: gaussian_bits_per_spike(y, p, reduction=reduction)
+        else:
+            raise ValueError(f"No bits-per-spike defined for output distribution {dist_name!r}")
+
+        data = model.raw_batch[sess].encod_data[area_name][:, ic_enc_seq_len:]
+        b_used = list(range(len(data))) if batches is None else batches
+        to_np = lambda x: x.cpu().detach().numpy()
+
+        bps_heldin[area_name] = bps_func(
+            to_np(data[b_used]), to_np(model.outputs[area_name][sess][b_used])
+        )
+        if has_heldout:
+            hn_idx = model.hparams.hn_indices[area_name][sess]
+            bps_heldout[area_name] = bps_func(
+                to_np(data[..., hn_idx][b_used]), to_np(model.preds[area_name][sess][b_used])
+            )
+
+    return bps_heldin, bps_heldout
 
 def poisson_bits_per_spike_summary(model, reduction='mean', sess=0, batches=None):
     """Compute bits-per-spike for held-in and held-out neurons across all areas.
@@ -89,7 +131,7 @@ def poisson_bits_per_spike_summary(model, reduction='mean', sess=0, batches=None
         ic_enc_seq_len = model.hparams.ic_enc_seq_len
         data = model.raw_batch[sess].encod_data[area_name][:, ic_enc_seq_len:]
         hn_idx = model.hparams.hn_indices[area_name][sess]
-        if isinstance(batches, type(None)):
+        if batches is None:
             b_used = list(range(len(data))) # use all batches
         else:
             b_used = batches
@@ -241,6 +283,89 @@ def poisson_bits_per_spike(
             / (n_spikes[valid] * math.log(2))
         )
         return result.cpu().numpy()
+
+    raise ValueError(
+        f"Unknown reduction {reduction!r}; expected 'mean' or 'neuron'."
+    )
+
+def gaussian_bits_per_spike(
+    y_true,
+    y_pred,
+    null_mean=None,
+    null_var=None,
+    reduction="mean",
+    eps=1e-8,
+):
+    """Compute information gain (bits per observation) of Gaussian predictions vs null model.
+
+    Gaussian counterpart of `poisson_bits_per_spike`, with the same structure:
+    log-likelihood gain of the model over a per-neuron null model, converted to bits.
+    Continuous data has no spike count to normalize by, so the gain is normalized by
+    the number of observations (trials x time bins x neurons for 'mean'; trials x
+    time bins per neuron for 'neuron'). Values are therefore bits per observation.
+
+    The null model is a per-neuron Gaussian with the empirical mean and (maximum-
+    likelihood) variance of `y_true` over all trials and time steps, i.e. the
+    Gaussian analogue of the Poisson mean-rate null.
+
+    Positive values indicate the model outperforms the null; negative values
+    indicate the null is better.
+
+    Args:
+        y_true: Ground-truth activity, shape (batch, time, neurons).
+        y_pred: Model output parameters, shape (batch, time, 2 * neurons), laid out
+            as [means, log-variances] along the last axis (the MR-LFADS Gaussian
+            readout layout).
+        null_mean: Null model means, shape (neurons,) or broadcastable. If None,
+            uses the mean of y_true.
+        null_var: Null model variances, shape (neurons,) or broadcastable. If None,
+            uses the variance of y_true.
+        reduction: 'mean' returns scalar, 'neuron' returns per-neuron array.
+        eps: Minimum variance clamp.
+
+    Returns:
+        bits_per_obs: Scalar (reduction='mean') or array (reduction='neuron').
+    """
+    target = torch.as_tensor(np.asarray(y_true, dtype=float), dtype=torch.float64)
+    params = torch.as_tensor(np.asarray(y_pred, dtype=float), dtype=torch.float64)
+    means, logvars = torch.chunk(params, 2, dim=-1)
+    if means.shape != target.shape:
+        raise ValueError(
+            f"y_pred must have 2 * neurons on the last axis; got {tuple(params.shape)} "
+            f"for y_true of shape {tuple(target.shape)}"
+        )
+
+    reduce_dims = tuple(range(target.ndim - 1))
+    def per_neuron(value, default):
+        if value is None:
+            return default
+        value = torch.as_tensor(value, dtype=torch.float64)
+        if value.ndim == 1:
+            value = value.reshape(*((1,) * (target.ndim - 1)), value.shape[0])
+        return value
+    mu_null = per_neuron(null_mean, target.mean(dim=reduce_dims, keepdim=True))
+    var_null = per_neuron(null_var, target.var(dim=reduce_dims, keepdim=True, unbiased=False))
+    var_null = var_null.clamp_min(eps)
+
+    # full=True on both so the log(2*pi) constants cancel exactly in the difference
+    model_nll = F.gaussian_nll_loss(
+        means, target, torch.exp(logvars).clamp_min(eps), full=True, reduction="none",
+    )
+    null_nll = F.gaussian_nll_loss(
+        mu_null.expand_as(target), target, var_null.expand_as(target), full=True, reduction="none",
+    )
+
+    if reduction == "mean":
+        n_obs = target.numel()
+        if n_obs == 0:
+            return np.nan
+        gain = null_nll.sum() - model_nll.sum()
+        return float((gain / (n_obs * math.log(2))).item())
+
+    if reduction == "neuron":
+        gain = null_nll.sum(dim=reduce_dims) - model_nll.sum(dim=reduce_dims)
+        n_obs = math.prod(target.shape[:-1])
+        return (gain / (n_obs * math.log(2))).cpu().numpy()
 
     raise ValueError(
         f"Unknown reduction {reduction!r}; expected 'mean' or 'neuron'."

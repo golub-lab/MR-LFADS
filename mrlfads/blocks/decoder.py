@@ -9,12 +9,10 @@ Classes:
 - SRDecoder: Single-region decoder with optional controller and generator
 """
 import torch
-import torch.nn.functional as F
 
 from torch import nn
-from torch.autograd.functional import jacobian
 
-from mrlfads.utils.torch_utils import ScaledLinear, NormLinear, GRUCellBase, fanin_normal_init_
+from mrlfads.utils.torch_utils import ScaledLinear, NormLinear, GRUCellBase, fanin_normal_init_, POST_STD_OFFSET
 
 class SRDecoder(nn.Module):
     """Single-region LFADS decoder with controller and generator RNNs.
@@ -89,9 +87,8 @@ class SRDecoder(nn.Module):
             co_params = self.co_map(con_state)
             co_mean, co_logvar = torch.split(co_params, hps.co_dim, dim=1)
             co_std = torch.sqrt(torch.exp(co_logvar) + hps.co_post_var_min)
-            co_post = self.hparams.co_prior.make_posterior(co_mean, co_std)
             if sample:
-                con_output = co_mean + co_std * eps
+                con_output = co_mean + (co_std + POST_STD_OFFSET) * eps
             else:
                 con_output = co_mean
             

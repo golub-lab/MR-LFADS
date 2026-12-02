@@ -15,22 +15,21 @@ Architecture:
   - Communicator: Inter-regional message passing between areas
 
 Reference:
-    https://openreview.net/forum?id=O14GjxDAt3
+    Liu, Sacks & Golub. "Accurate Identification of Communication Between Multiple
+    Interacting Neural Populations." ICML 2025.
+    https://arxiv.org/abs/2506.19094 (OpenReview: https://openreview.net/forum?id=O14GjxDAt3)
 """
-import os
 import torch
 import numpy as np
 import pytorch_lightning as pl
 from torch import nn
-from typing import Dict, List, Tuple
 
-import config.paths as path
 from .blocks.encoder import SREncoder, BiEncoder
 from .blocks.decoder import SRDecoder
 from .blocks.communicator import Communicator
 from .blocks.globalvars import EmptyGlobalVar
 from .blocks.processors import CommunicatorProcessor, DecoderProcessor, ReadoutProcessor
-from .utils.common_utils import Batch, SaveVariables, HoldoutNeuron, get_insert_func, HParams, pad_by_index, deep_clone_tensors, CoordinatedDropout
+from .utils.common_utils import Batch, SaveVariables, HoldoutNeuron, HParams, pad_by_index, deep_clone_tensors, CoordinatedDropout
 from .utils.torch_utils import MLPBase, EMAMetric, det
 
 class MRLFADS(pl.LightningModule):
@@ -63,7 +62,6 @@ class MRLFADS(pl.LightningModule):
         kl_gv_scale: float = 0.0,
         
         # ----- learning rate related parameters ----- #
-        lr_scheduler_type: str = 'ReduceLROnPlateau',         # deprecated, only default supported
         lr_init: float = 4.0e-3,
         lr_stop: float = 1.0e-5,
         lr_decay: float = 0.95,
@@ -71,25 +69,20 @@ class MRLFADS(pl.LightningModule):
         lr_adam_beta1: float = 0.9,
         lr_adam_beta2: float = 0.99,
         lr_adam_epsilon: float = 1.0e-8,
-        lr_pct_start: float = 0.2,
         weight_decay: float = 0.0,
         
         # ----- global modules ----------------------- #
         global_area = None,
-        global_encoder = None,
         
         # ----- misc parameters ---------------------- #
         # Train/validation parameters
         dropout_rate: float = 0.3,
         cd_rate: float = None,                                # coordinated dropout
         cell_clip: float = 5.0,
-        hn_indices: dict = {},                                # holdout neuron indices
+        hn_indices: dict = None,                              # holdout neuron indices
         detach_hn = True,
         do_compile: bool = True,                              # use torch.compile
         save_full_output: bool = False,                       # save readout prediction for all sessions
-        
-        # Overrides
-        kl_com_scale_override: dict = {},                     # kl_com specifications
         
         # Alternative model architecture types
         multi_session_comm_type: str = 'zero_pad',            # 'zero_pad', 'no_pad_detach', 'no_pad_no_detach'
@@ -97,7 +90,7 @@ class MRLFADS(pl.LightningModule):
         
         # For ragged sequences
         ragged: bool = False,
-        ragged_args: dict = {},
+        ragged_args: dict = None,
     ):
         """Initialize the MR-LFADS model with multi-regional configuration."""
         super().__init__()
@@ -105,21 +98,22 @@ class MRLFADS(pl.LightningModule):
         # ----- Hyperparameters -------------- #
         self.save_hyperparameters(
             ignore = [
-                "global_area", "global_encoder", "kl_gv_scale", 
+                "global_area", "kl_gv_scale", 
                 "do_compile", "save_full_output", "ragged_args",
             ]
         )
-        hps = self.hparams  
+        hps = self.hparams
+        if hps.hn_indices is None: hps.hn_indices = {}
         self.fit_metric = EMAMetric(momentum=0.3) 
         hps.kl_gv_scale = kl_gv_scale
         self.do_compile = do_compile
         self.save_full_output = save_full_output
-        hps.ragged_args = ragged_args
+        hps.ragged_args = ragged_args or {}
 
         # ----- Other Setups ----------------- #
         
         # Build global area (defaults to placeholder `EmptyGlobalVar`)
-        if isinstance(global_area, type(None)): self.global_area = EmptyGlobalVar(hps.areas_params)
+        if global_area is None: self.global_area = EmptyGlobalVar(hps.areas_params)
         else: self.global_area = global_area
         hps.gv_dim = self.global_area.hparams.gv_dim
         
@@ -127,13 +121,6 @@ class MRLFADS(pl.LightningModule):
         self.area_names = list(areas_params.keys())
         self._build_areas(areas_params)
         
-        # Build global encoder (defaults to None)
-        # Has to be after SR-LFADS build
-        if not isinstance(global_encoder, type(None)):
-            self.global_encoder = global_encoder
-        else:
-            self.global_encoder = None
-            
         # Build heldout validation for pre- and post-processing
         self.holdout = HoldoutNeuron(self.hparams)
         # Build coordinated dropout
@@ -183,14 +170,6 @@ class MRLFADS(pl.LightningModule):
             data = torch.cat([area.readin[s](batch[s].encod_data[area_name].float()) for s in sessions])
             area_data_dict[area_name] = data
         
-        # Build global encoder
-        if self.global_encoder:
-            self.global_encoder.build(
-                area_data_dict,
-                hps,
-                {an: area.ic_prior for an, area in self.areas.items()}
-            )
-            
         # Mask held-out neurons
         if hps.model_type == 'rate':
             mask_hn = (len(hps.hn_indices) > 0)
@@ -202,7 +181,7 @@ class MRLFADS(pl.LightningModule):
         for ia, (area_name, area) in enumerate(self.areas.items()):
             
             ahps = area.hparams
-            encoder = area.encoder if area.encoder else self.global_encoder
+            encoder = area.encoder
             
             # readin --> encoder --> icsampler (controller, generator and factors)
             data = area_data_dict[area_name]
@@ -424,10 +403,7 @@ class MRLFADS(pl.LightningModule):
         mr_loss, mr_recon, mr_hn_loss = 0, 0, 0
         mr_kl_u, mr_kl_m, mr_kl_g, mr_r2 = 0, 0, 0, 0
         
-        if self.global_encoder:
-            mr_l2 = self.global_encoder.l2(hps.l2_scale)
-        else:
-            mr_l2 = 0
+        mr_l2 = 0
         
         for area_name, area in self.areas.items():
             
@@ -531,26 +507,20 @@ class MRLFADS(pl.LightningModule):
             if hps.num_other_areas > 0:
                 com_mean, com_std = torch.split(self.save_var[area_name].com_params, area.hparams.com_dim * (num_areas-1), dim=2)
 
-                if hps.kl_com_scale_override == {}:
-                    
-                    # Handle ragged baches
-                    if not hps.ragged:
-                        com_kl = area.com_prior(com_mean, com_std)
-                    else:
-                        com_kl = area.com_prior.kl_divergence_by_component(
-                            com_mean, com_std, 
-                            area.hparams.com_dim * (num_areas-1), 
-                            tpe="all"
-                        )[0]  
-                        com_kl = self._mask_ragged_batches(com_kl, trial_lens)
-                        com_kl = com_kl.sum() / com_kl.shape[0]
-
-                    com_kl = com_kl * area.hparams.kl_com_scale
-                    mr_kl_m += com_kl
-
+                # Handle ragged batches
+                if not hps.ragged:
+                    com_kl = area.com_prior(com_mean, com_std)
                 else:
-                    raise NotImplementedError()
-                    com_kl = area.com_prior.kl_divergence_by_component(com_mean, com_std, 1, tpe="seq")
+                    com_kl = area.com_prior.kl_divergence_by_component(
+                        com_mean, com_std, 
+                        area.hparams.com_dim * (num_areas-1), 
+                        tpe="all"
+                    )[0]  
+                    com_kl = self._mask_ragged_batches(com_kl, trial_lens)
+                    com_kl = com_kl.sum() / com_kl.shape[0]
+
+                com_kl = com_kl * area.hparams.kl_com_scale
+                mr_kl_m += com_kl
 
             else:
                 com_kl = 0
@@ -583,8 +553,8 @@ class MRLFADS(pl.LightningModule):
             mr_loss += sr_loss
             mr_r2 += r2
             
-            # Log area-speific information when on validation
-            if step_type == "valid":
+            # Log area-specific information on validation and test
+            if step_type in ("valid", "test"):
                 area_metrics = {
                     f"{step_type}/{area_name}/recon": recon.detach(),
                     f"{step_type}/{area_name}/l2": l2.detach(),
@@ -648,6 +618,10 @@ class MRLFADS(pl.LightningModule):
     def validation_step(self, batch, batch_idx):
         """Validation step wrapper."""
         return self._shared_step(batch, batch_idx, "valid")
+
+    def test_step(self, batch, batch_idx):
+        """Test step wrapper (metrics are logged under `test/`)."""
+        return self._shared_step(batch, batch_idx, "test")
 
     def predict_step(self, batch, batch_idx, sample=False):
         """Prediction step wrapper."""
@@ -755,20 +729,9 @@ class MRLFADS(pl.LightningModule):
                     torch.empty(batch_sizes[i_sess], target_len, area.n_heldout[i_sess] * area.output_dist.n_params, device=self.device)
                     )
                     
-            # full_outputs holds every session's readout applied to the *whole*
-            # concatenated batch, so it costs
-            #     batch_size * target_len * sum_over_sessions(num_neurons) * 4 B
-            # which is quadratic in the number of sessions and is the largest
-            # single buffer here (e.g. 5.6 GB for proj16 apn_ca1_mrn_top25 at
-            # batch_size 16). Nothing in the training or validation path reads
-            # it -- only cross-session analyses --
-            # so it is only allocated when save_full_output is set. When it is
-            # not set, self.full_outputs stays empty and indexing it raises
-            # KeyError, which is the intended signal to turn the flag on.
-            
             if self.save_full_output:
                 self.full_outputs[area_name] = {
-                    s: torch.empty(batch_size, target_len, ahps.num_neurons[s] * area.output_dist.n_params)
+                    s: torch.empty(batch_size, target_len, ahps.num_neurons[s] * area.output_dist.n_params, device=self.device)
                     for s in range(len(batch_sizes))
                 }
                     
@@ -844,7 +807,7 @@ class MRLFADS(pl.LightningModule):
         else:
             raise ValueError(f"Unknown multi_session_comm_type: {hps.multi_session_comm_type}")
             
-    def _mask_functions(self, data, *args, funcs=[]):
+    def _mask_functions(self, data, *args, funcs=()):
         """Apply a sequence of masking functions to data."""
         for f in funcs:
             data = f(data, *args)
@@ -899,42 +862,63 @@ class SRLFADS(nn.Module):
             ic_prior: Prior module for the initial condition latent variables.
             co_prior: Prior module for inferred inputs.
             com_prior: Prior module for communication messages.
-            readin: Feedforward layers used to embed observed data.
-            readout: Feedforward layers used to reconstruct observed data.
-            output_dist: Modules defining the output probability distribution
-                over neuronal activity.
+            readin: One read-in layer per session (nn.ModuleList), mapping that
+                session's neurons to `data_dim`.
+            readout: One read-out layer per session (nn.ModuleList), mapping
+                factors to that session's output parameters
+                (`num_neurons[s] * output_dist.n_params`).
+            output_dist: Output distribution object (`torch_utils.Poisson` or
+                `torch_utils.Gaussian`) over neuronal activity.
 
         Keyword Args:
-            num_neurons (int): Number of neurons in the area.
-            data_dim (int): Dimensionality of the observed data.
+            num_neurons (dict): Session key -> number of neurons in this area for
+                that session (converted to a list in session order).
+            data_dim (int): Dimensionality of the read-in embedding.
             ext_input_dim (int): Dimensionality of external inputs.
             co_dim (int): Dimensionality of inferred inputs.
             ic_dim (int): Dimensionality of the initial condition latent state.
             fac_dim (int): Dimensionality of latent factors.
-            com_dim (int): Dimensionality of communication messages.
+            com_dim (int): Dimensionality of each incoming communication channel
+                (one channel per other area).
 
             ic_enc_dim (int): Hidden size of the bidirectional GRU used for
                 encoding the initial condition.
-            ci_enc_dim (int): Hidden size of the unidirectional GRU used to encode
-                inputs to the controller.
+            ci_enc_dim (int): Hidden size of the GRU that encodes controller
+                inputs (split in half per direction when `ci_enc_type` is
+                'bidirectional').
+            ci_enc_type (str): 'unidirectional' (default, causal) or 'bidirectional'.
+            ci_lag (int): Time steps by which controller inputs are delayed.
             con_dim (int): Hidden size of the controller network.
             gen_dim (int): Hidden size of the generator network.
 
             seq_len (int): Length of the input data sequences (trial duration).
-            ic_enc_seq_len (int): Number of time steps used to infer the initial
-                condition. Must be greater than zero.
+            ic_enc_seq_len (int): Number of leading time steps used only to infer
+                the initial condition; outputs cover the remaining
+                `seq_len - ic_enc_seq_len` steps. If 0, the whole trial is used
+                (acausal initial-condition inference).
 
             kl_ic_scale (float): KL divergence weight for initial condition
                 latents.
             kl_co_scale (float): KL divergence weight for inferred inputs.
             kl_com_scale (float): KL divergence weight for communication messages.
-            kl_gv_scale (float): KL divergence weight for global variables.
+            l2_scale (float): L2 weight on recurrent GRU kernels.
+
+            use_fac_feedback (bool): If True (default), the controller also
+                receives this area's factors from the previous time step, as in
+                the paper. If False, it sees only the controller-input encoding.
+            detach_factor (bool): If True, the source area's emissions are
+                detached before they enter this area's communicator, so
+                gradients from the messages do not flow back into the source
+                area. Default False.
+
+            Both options are set per area, under that area's entry in
+            `areas_params` in the model config.
         """
         super().__init__()
         
         hparam_keys = [
             # Basic parameters
-            "total_fac_dim", "data_dim", "seq_len", "ic_enc_seq_len", "ext_input_dim", 
+            "data_dim", "seq_len", "ic_enc_seq_len", "ext_input_dim", 
             "ic_enc_dim", "ci_enc_dim", "ci_lag", "con_dim", "gen_dim", "fac_dim",
             "ic_dim", "co_dim", "com_dim", "gv_dim", 
             "dropout_rate", "cell_clip", "num_neurons", "other_area_hps_dict",
@@ -943,7 +927,7 @@ class SRLFADS(nn.Module):
             
             # Additional modulations
             "ci_enc_type", "ci_dim", "ci_linear_type",
-            "use_fac_feedback", 
+            "use_fac_feedback", "detach_factor",
         ]
         
         # Defaults
@@ -951,7 +935,6 @@ class SRLFADS(nn.Module):
         hparam_dict["ci_enc_type"] = "unidirectional"
         hparam_dict["use_fac_feedback"] = True
         hparam_dict["detach_factor"] = False
-        hparam_dict["communicator_type"] = "linear"
         hparam_dict["ci_linear_type"] = "identity"
         
         # Update defaults
@@ -971,10 +954,10 @@ class SRLFADS(nn.Module):
         elif hps.ci_enc_type == "bidirectional":
             assert hps.ci_enc_dim % 2 == 0 # ensure divisible by 2
             self.encoder = BiEncoder(self.hparams, ic_prior)
-        elif hps.ci_enc_type == None:
-            self.encoder = None
         else:
-            raise ValueError()
+            raise ValueError(
+                f"ci_enc_type must be 'unidirectional' or 'bidirectional', got {hps.ci_enc_type!r}"
+            )
         self.decoder = SRDecoder(self.hparams)
         self.readout = readout
         self.output_dist = output_dist
@@ -982,11 +965,8 @@ class SRLFADS(nn.Module):
         self.co_prior = co_prior
         self.com_prior = com_prior
         
-        if hps.communicator_type == "linear": com_class = Communicator
-        else: raise NotImplementedError()
-        
         if self.hparams.num_other_areas != 0:
-            self.communicator = com_class(hps, com_prior, area_name)
+            self.communicator = Communicator(hps, com_prior, area_name)
         else:
             self.communicator = None
             
@@ -1005,7 +985,11 @@ class SRLFADS(nn.Module):
         raise NotImplementedError
 
     def l2(self):
-        """Compute L2 regularization penalty on recurrent kernels and communicator weights."""
+        """Compute the L2 penalty on recurrent GRU kernels, normalized by their size.
+
+        Covers the generator, the controller, and the IC and CI encoder GRUs (as in
+        the paper, only recurrent weights are penalized). 
+        """
         hps = self.hparams
         
         recurrent_kernels_and_weights = [

@@ -22,31 +22,21 @@ register_toggle
 """
 import os
 import re
-import math
-import time
 import shutil
-import hashlib
-import hydra
 import torch
-import logging
-import warnings
-import functools
 import numpy as np
 import torch.nn as nn
 import pytorch_lightning as pl
 
-from itertools import product
-from distutils.dir_util import copy_tree
 from glob import glob
-from datetime import datetime
 from pathlib import Path
-from typing import Dict, Any, Optional
-from hydra.utils import call, instantiate
+from hydra.utils import instantiate
 from hydra.core.hydra_config import HydraConfig
 from hydra import compose, initialize_config_dir
-from omegaconf import OmegaConf, open_dict
+from omegaconf import OmegaConf
 
 import config.paths as path
+from mrlfads.utils.torch_utils import check_cuda
 from mrlfads.utils.common_utils import replace_hps_str, flatten_params, find_directories, extract_numbers_after_equal, dir_matches_overrides
 
 # Resolvers for reading config files
@@ -58,7 +48,7 @@ def run(
     train: bool = True,            # train the model
     nested: bool = False,          # if checkpoint dirs are nested, typically happens for hparam searches
     checkpoint_dir: str = None,    # directory that stores checkpoints
-    overrides: dict = {},          # hparam overrides
+    overrides: dict = None,        # hparam overrides
     checkpoint_override: str = None,  # specific checkpoint filename or pattern to load (e.g., "last.ckpt", "349-5250")
     model_overrides: list = None,  # list of (transform_func, kwargs) tuples to modify model before training
     copy_files: bool = True,       # copy config YAMLs to output directory (disable for resume runs)
@@ -72,7 +62,8 @@ def run(
 
     Three modes of operation:
     1. Training mode (train=True): Runs trainer.fit(), optionally resuming from checkpoint_dir.
-       Returns None.
+       Returns a dict of the final-epoch logged metrics as floats (e.g. 'valid/hn',
+       'valid/recon'), so hyperparameter searches can report them.
     2. Evaluation mode (train=False, checkpoint_dir provided): Loads checkpoint and returns
        (model, datamodule, ckpt) tuple for inference.
     3. Dry-run mode (train=False, no checkpoint_dir): Instantiates model/datamodule/trainer
@@ -89,11 +80,17 @@ def run(
     cfg_name = config_file.stem           # filename without extension, e.g. "main" for main.yaml
 
     # Compose the main config from that directory
-    overrides_list = [f"{k}={v}" for k, v in flatten_params(overrides).items()]
+    overrides_list = [f"{k}={v}" for k, v in flatten_params(overrides or {}).items()]
     with initialize_config_dir(version_base="1.1", config_dir=str(cfg_dir)):
         config = compose(config_name=cfg_name, overrides=overrides_list)
     print('Config path: ', config_path)
     print('Checkpoint path: ', checkpoint_dir)
+
+    # Training runs on a CUDA GPU (the default). Fail early, with a clear message,
+    # if there is none. Setting `trainer.accelerator: cpu` skips this check; CPU
+    # training is only meant for the tests in tests/.
+    if train and config.trainer.get("accelerator", "gpu") in ("gpu", "cuda"):
+        check_cuda()
 
     # Copy all config files (only do so in `train` mode)
     if train:
@@ -145,8 +142,14 @@ def run(
         if len(matching_idxs) == 1:
             return [base_dirs[matching_idxs[0]]]
 
-        import pdb; pdb.set_trace()
-        return base_dirs
+        if len(base_dirs) == 0:
+            raise FileNotFoundError(
+                f"No directory in {checkpoint_dir} matches overrides {patterns}"
+            )
+        raise RuntimeError(
+            f"Overrides {patterns} match {len(base_dirs)} directories in {checkpoint_dir}; "
+            "add overrides to pick one:\n" + "\n".join(map(str, base_dirs))
+        )
 
     # If a checkpoint directory is provided, locate the most recent checkpoint
     ckpt_path = checkpoint_override
@@ -162,8 +165,13 @@ def run(
         ckpt_pattern = os.path.join(base_dir, "lightning_checkpoints", "*.ckpt")
         candidates = glob(ckpt_pattern)
         # ckpt_path = next((p for p in candidates if p.endswith("last.ckpt")), None)
+        if len(candidates) == 0:
+            raise FileNotFoundError(
+                f"No checkpoints found: nothing matches {ckpt_pattern}. "
+                "Check checkpoint_dir, or that training saved checkpoints "
+                "(ModelCheckpoint dirpath: lightning_checkpoints)."
+            )
         if ckpt_path is None:
-            # ckpt_path = max(candidates, key=os.path.getctime) # this is wrong
             def epoch_key(p):
                 stem = Path(p).stem  # e.g. "349-5250"
                 m = re.fullmatch(r"(\d+)-(\d+)", stem)
@@ -187,21 +195,27 @@ def run(
 
     # Training flow
     if train:
-        trainer = instantiate(
-            config.trainer,
-            callbacks=[instantiate(c) for c in config.callbacks.values()],
-            logger=[instantiate(lg) for lg in config.logger.values()],
+        # Used only for keys that the config's `trainer:` section does not set
+        trainer_defaults = dict(
             accelerator="gpu",
             devices="auto",
             gradient_clip_val=0.5,
             gradient_clip_algorithm="value",
             num_sanity_val_steps=0,
         )
+        trainer_kwargs = {k: v for k, v in trainer_defaults.items() if k not in config.trainer}
+        trainer = instantiate(
+            config.trainer,
+            callbacks=[instantiate(c) for c in config.callbacks.values()],
+            logger=[instantiate(lg) for lg in config.logger.values()],
+            **trainer_kwargs,
+        )
         trainer.fit(
             model=model,
             datamodule=datamodule,
             ckpt_path=ckpt_path if checkpoint_dir else None,
         )
+        return {k: float(v) for k, v in trainer.callback_metrics.items()}
 
     # Evaluation-only flow: restore from checkpoint and return artifacts
     elif checkpoint_dir:
@@ -218,6 +232,26 @@ def run(
         )
         return {'model': model, 'datamodule': datamodule, 'trainer': trainer}
 
+def _evaluate(model, datamodule, validate=True):
+    """Build a write-nothing trainer and optionally run one validation pass.
+
+    The trainer has no logger and no checkpointing, so nothing is written to the
+    current directory. `trainer.logged_metrics` is still filled by `validate`.
+    """
+    trainer = pl.Trainer(
+        accelerator="gpu" if torch.cuda.is_available() else "cpu",
+        devices=1,
+        logger=False,
+        enable_checkpointing=False,
+    )
+    model.eval()
+    if validate:
+        trainer.validate(model, datamodule=datamodule, verbose=False)
+        metrics = trainer.logged_metrics
+    else:
+        metrics = None
+    return trainer, metrics
+
 def load(
     config_path: str,
     validate: bool=True,
@@ -228,7 +262,8 @@ def load(
     Load trained model from checkpoint with optional validation pass.
 
     Loads model/datamodule from config and most recent checkpoint in the same directory.
-    Optionally copies to /scratch to avoid read-only filesystem issues in CodeOcean.
+    With `to_scratch=True`, the run folder is first copied to `<homepath>/scratch/` and
+    loaded from there, for result folders on read-only filesystems.
     Returns dict with model, datamodule, trainer, validation metrics, and checkpoint.
     """
     # Get config path
@@ -236,11 +271,11 @@ def load(
     config_path = Path(config_path)
     run_dir = str(config_path.parent.parent)
     foldername = config_path.parent.parent.name
-    
-    # Copy config to results to avoid read-only issues specific to CodeOcean
+
+    # Optionally copy the run folder to a writable location (read-only result folders)
     if to_scratch:
         new_dir = os.path.join(path.homepath, 'scratch', foldername)
-        copy_tree(run_dir, new_dir)
+        shutil.copytree(run_dir, new_dir, dirs_exist_ok=True)
         run_dir = new_dir
         config_path = Path(run_dir) / '/'.join(config_path.parts[-2:])
     else:
@@ -248,30 +283,18 @@ def load(
 
     # Switch to the `RUN_DIR` and load the model from checkpoint
     os.chdir(run_dir)
-    model, datamodule, ckpt = run(
-        str(config_path),
-        train = False,
-        checkpoint_dir = run_dir,
-        checkpoint_override = checkpoint_override,
-    )
-    os.chdir(CUR_DIR)
+    try:
+        model, datamodule, ckpt = run(
+            str(config_path),
+            train = False,
+            checkpoint_dir = run_dir,
+            checkpoint_override = checkpoint_override,
+        )
+    finally:
+        os.chdir(CUR_DIR)
 
-    # Get trainer
-    os.makedirs("lightning_logs", exist_ok=True)
-    if torch.cuda.is_available():
-        trainer = pl.Trainer(accelerator='gpu', devices=1)
-    else:
-        trainer = pl.Trainer(accelerator='cpu')
-    model.eval()
+    trainer, metrics = _evaluate(model, datamodule, validate)
 
-    # Run validation using the loaded trainer
-    if validate:
-        trainer.validate(model, datamodule=datamodule, verbose=False)
-        metrics = trainer.logged_metrics
-        shutil.rmtree("lightning_logs")
-    else:
-        metrics = None
-    
     # Return
     state_dict = {
         "model": model,
@@ -288,14 +311,15 @@ def load_from_hpsearch(
     overrides: dict,
     validate: bool=True,
     to_scratch: bool=False,
-    specified_hps: list = [],
-    derived_hps: list = [],
+    specified_hps: list = None,
+    derived_hps: list = None,
     checkpoint_override: str = None,
 ):
     """
     Load model from Ray Tune hyperparameter search results by matching override patterns.
 
-    Designed for results from exec_grid.py where Ray Tune creates subdirectories with
+    Designed for results from a Ray Tune grid search (e.g. examples/01_delayed_memory/hpsearch.py),
+    where Ray Tune creates subdirectories with
     key=value naming (e.g., "trainable_abc_model_lr_init=0.001,model_gen_dim=50").
     Searches run_dir for subdirectory matching specified_hps, then loads config and
     checkpoint with derived_hps applied as overrides.
@@ -318,23 +342,25 @@ def load_from_hpsearch(
         )
 
     Note: Dots in keys are replaced with underscores in directory names (Ray convention).
+    With `to_scratch=True`, run_dir is first copied to `<homepath>/scratch/` (for
+    read-only result folders).
     """
     # Get config path
     CUR_DIR = os.getcwd()
     run_dir = Path(run_dir)
-    
-    # Copy config to results to avoid read-only issues specific to CodeOcean
+
+    # Optionally copy the run folder to a writable location (read-only result folders)
     foldername = run_dir.name
     if to_scratch:
         new_dir = os.path.join(path.homepath, 'scratch', foldername)
-        copy_tree(str(run_dir), new_dir)
+        shutil.copytree(str(run_dir), new_dir, dirs_exist_ok=True)
         run_dir = Path(new_dir)
     else:
         pass
 
     # Separate out 'specified' versus 'derived' hps
-    if len(specified_hps) == 0: specified_hps = list(overrides.keys())
-    if len(derived_hps) == 0: derived_hps = list(overrides.keys())
+    if not specified_hps: specified_hps = list(overrides.keys())
+    if not derived_hps: derived_hps = list(overrides.keys())
 
     temp = {k: overrides[k] for k in specified_hps}
     candidates = [
@@ -342,40 +368,33 @@ def load_from_hpsearch(
         if sub.is_dir() and dir_matches_overrides(sub.name, temp)
     ]
     
-    if not candidates: import pdb; pdb.set_trace()
-    elif len(candidates) > 1:
-        import pdb; pdb.set_trace()
-        
+    if len(candidates) == 0:
+        raise FileNotFoundError(f"No trial directory in {run_dir} matches {temp}")
+    if len(candidates) > 1:
+        raise RuntimeError(
+            f"{len(candidates)} trial directories in {run_dir} match {temp}; "
+            "add keys to `specified_hps` to pick one:\n"
+            + "\n".join(str(c) for c in candidates)
+        )
+
     sub = candidates[0]
     config_path = run_dir / sub / rel_config_path
 
     # Switch to the `RUN_DIR` and load the model from checkpoint
     os.chdir(run_dir)
-    model, datamodule, ckpt = run(
-        str(config_path),
-        overrides = {k:v for k, v in overrides.items() if k in derived_hps},
-        train = False,
-        checkpoint_dir = str(run_dir / sub),
-        checkpoint_override = checkpoint_override,
-    )
-    os.chdir(CUR_DIR)
+    try:
+        model, datamodule, ckpt = run(
+            str(config_path),
+            overrides = {k:v for k, v in overrides.items() if k in derived_hps},
+            train = False,
+            checkpoint_dir = str(run_dir / sub),
+            checkpoint_override = checkpoint_override,
+        )
+    finally:
+        os.chdir(CUR_DIR)
 
-    # Get trainer
-    os.makedirs("lightning_logs", exist_ok=True)
-    if torch.cuda.is_available():
-        trainer = pl.Trainer(accelerator='gpu', devices="auto",)
-    else:
-        trainer = pl.Trainer(accelerator='cpu')
-    model.eval()
+    trainer, metrics = _evaluate(model, datamodule, validate)
 
-    # Run validation using the loaded trainer
-    if validate:
-        trainer.validate(model, datamodule=datamodule, verbose=False)
-        metrics = trainer.logged_metrics
-    else:
-        metrics = None
-    shutil.rmtree("lightning_logs")
-    
     # Return
     state_dict = {
         "model": model,

@@ -8,14 +8,12 @@ Classes:
 - SREncoder: Single-region encoder with unidirectional CI encoding
 - BiEncoder: Single-region encoder with bidirectional CI encoding
 """
-import warnings
 
 import torch
 import torch.nn.functional as F
 from torch import nn
 
 from mrlfads.utils.torch_utils import ScaledLinear, NormLinear, GRUBase, BiGRUBase
-from mrlfads.utils.common_utils import HParams
 
 class SREncoder(nn.Module):
     """Single-region LFADS encoder with unidirectional controller input encoding.

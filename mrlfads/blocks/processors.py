@@ -1,9 +1,16 @@
+"""Per-time-step loops over all areas, one module per stage of the MR-LFADS decoder.
+
+Each processor runs one stage for every area in turn and returns tuples (one entry
+per area), which lets `MRLFADS` compile each stage once with `torch.compile`.
+"""
 import torch
 from torch import nn
-from typing import Tuple, List
+from typing import List
 
 
 class CommunicatorProcessor(nn.Module):
+    """Compute every area's incoming messages from the other areas' emissions at the previous step."""
+
     def __init__(self, areas):
         super().__init__()
         self.areas = areas
@@ -41,6 +48,8 @@ class CommunicatorProcessor(nn.Module):
 
 
 class DecoderProcessor(nn.Module):
+    """Advance every area's controller and generator by one time step."""
+
     def __init__(self, areas):
         super().__init__()
         self.areas = areas
@@ -74,6 +83,8 @@ class DecoderProcessor(nn.Module):
 
 
 class ReadoutProcessor(nn.Module):
+    """Map every area's factors to output parameters, separately for each session."""
+
     def __init__(self, areas):
         super().__init__()
         self.areas = areas

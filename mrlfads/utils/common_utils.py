@@ -17,38 +17,33 @@ CCAModel
 import os
 import re
 import math
-import time
-import hydra
 import torch
 import importlib
 import numpy as np
-import matplotlib.pyplot as plt
 import torch.nn.functional as F
 
+from scipy.ndimage import gaussian_filter1d
 from sklearn.cross_decomposition import CCA
 from sklearn.preprocessing import PolynomialFeatures, StandardScaler
 from sklearn.metrics import r2_score
-from sklearn.linear_model import LinearRegression, LogisticRegression, Ridge, Lasso
-from torch import nn
-from pathlib import Path
-from typing import Dict, Any, Optional, List
-from collections.abc import Mapping, Sequence
+from sklearn.linear_model import Ridge, Lasso
+from typing import Dict, Any
+from collections.abc import Mapping
 from collections import namedtuple
 from dataclasses import dataclass
-from distutils.dir_util import copy_tree
-from omegaconf import DictConfig
-from torch.distributions import Bernoulli
 
-import config.paths as path
 
 
 # ===== Main Classes ===== #
 class CoordinatedDropout:
     """
-    Implements coordinated dropout by masking neurons consistently across time.
+    Implements coordinated dropout (Keshtkaran & Pandarinath, 2019).
 
-    Masks entire neurons (across all timesteps) rather than individual timepoints,
-    preserving temporal structure during training. Scales remaining values by 1/(1-rate).
+    During training, each input entry (trial, time step, neuron) after the first
+    `ic_enc_seq_len` steps is dropped independently with probability `cd_rate`, and
+    the kept entries are scaled by 1/(1-rate). The reconstruction loss is then
+    back-propagated only through the dropped entries, so the model cannot learn to
+    copy its inputs to its outputs.
     """
     def __init__(self, hparams):
         self.hparams = hparams
@@ -197,15 +192,6 @@ class SaveVariables:
     co_params: torch.Tensor = torch.empty(0)
     com_params: torch.Tensor = torch.empty(0)
     gv_params: torch.Tensor = torch.empty(0)
-
-@dataclass
-class SaveModulatorVariables:
-    """Container for storing modulated communication parameters."""
-    com_params:  torch.Tensor = torch.empty(0)
-    com_mod_params: torch.Tensor = torch.empty(0)
-    com_mod_r_params: torch.Tensor = torch.empty(0)
-    com_mod_g_params: torch.Tensor = torch.empty(0)
-
 
 # ===== Configuration and Path Utilities ===== #
     
