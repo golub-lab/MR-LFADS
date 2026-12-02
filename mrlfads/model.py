@@ -900,12 +900,23 @@ class SRLFADS(nn.Module):
             kl_co_scale (float): KL divergence weight for inferred inputs.
             kl_com_scale (float): KL divergence weight for communication messages.
             l2_scale (float): L2 weight on recurrent GRU kernels.
+
+            use_fac_feedback (bool): If True (default), the controller also
+                receives this area's factors from the previous time step, as in
+                the paper. If False, it sees only the controller-input encoding.
+            detach_factor (bool): If True, the source area's emissions are
+                detached before they enter this area's communicator, so
+                gradients from the messages do not flow back into the source
+                area. Default False.
+
+            Both options are set per area, under that area's entry in
+            `areas_params` in the model config.
         """
         super().__init__()
         
         hparam_keys = [
             # Basic parameters
-            "total_fac_dim", "data_dim", "seq_len", "ic_enc_seq_len", "ext_input_dim", 
+            "data_dim", "seq_len", "ic_enc_seq_len", "ext_input_dim", 
             "ic_enc_dim", "ci_enc_dim", "ci_lag", "con_dim", "gen_dim", "fac_dim",
             "ic_dim", "co_dim", "com_dim", "gv_dim", 
             "dropout_rate", "cell_clip", "num_neurons", "other_area_hps_dict",
@@ -914,7 +925,7 @@ class SRLFADS(nn.Module):
             
             # Additional modulations
             "ci_enc_type", "ci_dim", "ci_linear_type",
-            "use_fac_feedback", 
+            "use_fac_feedback", "detach_factor",
         ]
         
         # Defaults
@@ -922,7 +933,6 @@ class SRLFADS(nn.Module):
         hparam_dict["ci_enc_type"] = "unidirectional"
         hparam_dict["use_fac_feedback"] = True
         hparam_dict["detach_factor"] = False
-        hparam_dict["communicator_type"] = "linear"
         hparam_dict["ci_linear_type"] = "identity"
         
         # Update defaults
@@ -953,11 +963,8 @@ class SRLFADS(nn.Module):
         self.co_prior = co_prior
         self.com_prior = com_prior
         
-        if hps.communicator_type == "linear": com_class = Communicator
-        else: raise NotImplementedError()
-        
         if self.hparams.num_other_areas != 0:
-            self.communicator = com_class(hps, com_prior, area_name)
+            self.communicator = Communicator(hps, com_prior, area_name)
         else:
             self.communicator = None
             

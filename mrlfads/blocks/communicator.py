@@ -11,7 +11,7 @@ import torch.nn as nn
 import numpy as np
 from copy import deepcopy
 from omegaconf import OmegaConf
-from mrlfads.utils.torch_utils import LowRankLinear
+from mrlfads.utils.torch_utils import LowRankLinear, POST_STD_OFFSET
 
 class Communicator(nn.Module):
     """Standard communicator with linear transformation from factors to messages.
@@ -85,6 +85,7 @@ class Communicator(nn.Module):
             num_factor_included = hps["total_ems_dim_dict"][area_name]
             factor_cut = factor_masked[..., :num_factor_included]
 
+            # detach_factor: stop gradients from this message flowing back into the source area
             if hps['detach_factor']: factor_cut = factor_cut.detach()
             m_params = self.areas_linear[area_name](factor_cut)
             m_mean, m_logvar = torch.split(m_params, hps["com_dim"], dim=1)
@@ -96,7 +97,7 @@ class Communicator(nn.Module):
             m_stds[:, start:end] = m_std
 
         if sample:
-            com_samp = m_means + m_stds * eps
+            com_samp = m_means + (m_stds + POST_STD_OFFSET) * eps
         else:
             com_samp = m_means
         com_params = torch.cat([m_means, m_stds], dim=1)

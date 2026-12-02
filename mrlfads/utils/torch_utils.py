@@ -329,6 +329,12 @@ class BiGRUBase(nn.Module):
 
 # ===== Distributions ===== #
 
+# Added to every posterior standard deviation, both when the KL is computed
+# (make_posterior) and when inferred inputs and messages are sampled by hand
+# (SRDecoder, Communicator), so the sample comes from the same distribution the
+# KL penalizes.
+POST_STD_OFFSET = 1e-2
+
 class MultivariateNormal(nn.Module):
     """
     Diagonal multivariate normal distribution for computing KL divergence.
@@ -350,7 +356,7 @@ class MultivariateNormal(nn.Module):
 
     def make_posterior(self, post_mean, post_std):
         post_mean = torch.nan_to_num(post_mean, posinf=1e3, neginf=-1e3)
-        post_std = torch.nan_to_num(post_std, posinf=1e3, neginf=-1e3) + 1e-2
+        post_std = torch.nan_to_num(post_std, posinf=1e3, neginf=-1e3) + POST_STD_OFFSET
         return Independent(Normal(post_mean, post_std), 1)
 
     def forward(self, post_mean, post_std):
