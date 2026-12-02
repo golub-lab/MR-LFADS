@@ -75,8 +75,8 @@
    bash env.sh
    ```
 
-6. (Optional) To run the tests (step 7) or the tutorials, download the example dataset,
-   the Delayed-Memory task from the
+6. (Optional) To run the tutorials, download the example dataset, the Delayed-Memory
+   task from the
    [IRCB '26 benchmark](https://huggingface.co/datasets/ircb/IRCB-26) (about 1.3 GB):
    ```sh
    python -m mrlfads.download delayed_memory
