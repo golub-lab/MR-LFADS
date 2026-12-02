@@ -36,7 +36,6 @@ from typing import Dict, Any, Optional, List
 from collections.abc import Mapping, Sequence
 from collections import namedtuple
 from dataclasses import dataclass
-from distutils.dir_util import copy_tree
 from omegaconf import DictConfig
 from torch.distributions import Bernoulli
 

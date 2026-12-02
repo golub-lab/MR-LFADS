@@ -361,10 +361,12 @@ class InferredRatesPlot:
             ic_enc_seq_len = pl_module.hparams.ic_enc_seq_len
 
             # Create subplots
-            n_rows, n_cols = len(pl_module.area_names) * self.n_samples, self.n_batches
+            n_trials = next(iter(batch.encod_data.values())).shape[0]
+            n_rows, n_cols = len(pl_module.area_names) * self.n_samples, min(self.n_batches, n_trials)
             fig, axes = plt.subplots(
                 n_rows,
                 n_cols,
+                squeeze=False,
                 sharex=True,
                 sharey="row",
                 figsize=(3 * n_cols, 2 * n_rows),
@@ -388,7 +390,7 @@ class InferredRatesPlot:
 
                 for jn in units_to_plot:
 
-                    for ib in range(self.n_batches):
+                    for ib in range(n_cols):
                         # Plot spikes at negative locations
                         smoothed_value = self.smoothing_func(encod_data[ib, :, jn])
                         y_lim_bottom = - max(smoothed_value) / 2
@@ -448,10 +450,12 @@ class InferredPredsPlot:
             ic_enc_seq_len = pl_module.hparams.ic_enc_seq_len
 
             # Create subplots
-            n_rows, n_cols = len(pl_module.area_names) * self.n_samples, self.n_batches
+            n_trials = next(iter(batch.encod_data.values())).shape[0]
+            n_rows, n_cols = len(pl_module.area_names) * self.n_samples, min(self.n_batches, n_trials)
             fig, axes = plt.subplots(
                 n_rows,
                 n_cols,
+                squeeze=False,
                 sharex=True,
                 sharey="row",
                 figsize=(3 * n_cols, 2 * n_rows),
@@ -474,7 +478,7 @@ class InferredPredsPlot:
                 units = range(min([self.n_samples, preds.shape[-1]]))
                 for jn in units:
 
-                    for ib in range(self.n_batches):
+                    for ib in range(n_cols):
                         # Plot spikes at negative locations
                         smoothed_value = self.smoothing_func(encod_data[ib, :, jn])
                         y_lim_bottom = - max(smoothed_value) / 2

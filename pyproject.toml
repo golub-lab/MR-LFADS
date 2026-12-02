@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mrlfads"
+version = "0.1.0"
+description = "Multi-Region Latent Factor Analysis via Dynamical Systems (MR-LFADS)"
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "Belle Liu", email = "belleliu@uw.edu" }]
+requires-python = ">=3.10,<3.12"
+dependencies = [
+    "torch>=2.1,<2.2",
+    "pytorch-lightning>=2.1,<2.2",
+    "torchmetrics>=1.2,<2",
+    "hydra-core>=1.3,<1.4",
+    "omegaconf>=2.3,<2.4",
+    "numpy>=1.24,<2",
+    "scipy>=1.10",
+    "scikit-learn>=1.3",
+    "h5py>=3.9",
+    "matplotlib>=3.7",
+    "seaborn>=0.12",
+    "networkx>=3.1",
+    "pyyaml>=6.0",
+    "imageio>=2.33",
+    "pillow",
+    "tqdm",
+    "ipython",
+    "tensorboard>=2.14",
+]
+
+[project.optional-dependencies]
+hpsearch = ["ray[tune,train]>=2.9,<2.10"]
+notebooks = ["jupyter", "ipywidgets>=8"]
+dev = ["pytest", "pre-commit", "black", "isort", "flake8"]
+
+[project.urls]
+Paper = "https://arxiv.org/abs/2506.19094"
+Repository = "https://github.com/golub-lab/MR-LFADS"
+
+# `config` is the user-created folder holding paths.py (see README, step 4).
+[tool.setuptools.packages.find]
+include = ["mrlfads*", "config"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

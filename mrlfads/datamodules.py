@@ -118,7 +118,6 @@ class BasicDataModule(pl.LightningDataModule):
 
                     # Limits
                     batch_dim = len(arr) if not hps.batch_lim else min([hps.batch_lim, len(arr)])
-                    # Neuron selection starts fresh for every area (indices are per-area)
                     all_neurons = np.arange(arr.shape[-1]).astype(int)
                     if not hps.nn_lim:
                         self.included_neurons = all_neurons
@@ -144,7 +143,7 @@ class BasicDataModule(pl.LightningDataModule):
                         area_data_dict[bi][label_area_name] = temp[:, self.included_neurons]
                         
                 # Fillers for missing areas
-                # Compare against labels: a grouped entry ["Label", "sub1", ...] provides "Label"
+                # A grouped entry ["Label", "sub1", ...] is stored under "Label"
                 session_labels = [
                     an if isinstance(an, str) else an[0]
                     for an in hps.session_area_dict[session_idx]
@@ -238,8 +237,6 @@ class BasicDataModule(pl.LightningDataModule):
                     info_strings.append(info_dict)
 
                 # Get SessionAreaDataset
-                # Keyword arguments: SessionAreaDataset's third positional argument is `hps`, so
-                # passing ext_input_dict positionally silently dropped the photostim inputs
                 session_dataset = SessionAreaDataset(
                     area_data_dict, info_strings, hps=hps, ext_input_dict=ext_input_dict, session_idx=seidx
                 )

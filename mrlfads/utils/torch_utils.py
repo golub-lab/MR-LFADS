@@ -400,7 +400,7 @@ class MultivariateNormal(nn.Module):
 #             D is the deviance (2 x log-likelihood gap to the saturated model), which is
 #             always >= 0. The null predicts each neuron's mean over trials and time.
 #             For a Gaussian with fixed variance the deviance is the squared error, so
-#             this reduces to the classical 1 - SSE/SST (same as mr5's pseudo_r2).
+#             this reduces to the classical 1 - SSE/SST.
 #             Range: 1 = perfect, 0 = no better than the per-neuron mean, < 0 = worse.
 #
 # mcfadden_r2 Likelihood-ratio R^2:  1 - NLL(model) / NLL(null)

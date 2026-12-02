@@ -42,7 +42,7 @@ def _predicted_means(area, output_params):
     return dist.compute_means(dist.unbind(output_params)).cpu().detach().numpy()
 
 def _time_slice(end):
-    """`end=-1` (the old default) or None plots every time step."""
+    """`end=None` or `end=-1` plots every time step."""
     return slice(None) if end is None or end == -1 else slice(None, end)
 
 def plot_heldin_recon(model, indices=None, s=0, b=0, color='b', smooth=False, end=None):
@@ -152,7 +152,6 @@ def plot_anatomy(model, ax=None, save=None, last=None, co_scale=1):
     num_areas = len(model.areas)
     if num_areas < 2: return
 
-    model.to("cuda")
     for area_name, area in model.areas.items():
         if area.hparams.use_con:
             co_mean, co_std = torch.split(model.save_var[area_name].co_params, area.hparams.co_dim, dim=2)

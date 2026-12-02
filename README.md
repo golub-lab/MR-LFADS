@@ -35,7 +35,7 @@
    ```
 2. Create and activate a conda environment:
    ```sh
-   conda create -n mrlfads_env python=3.8.5 -y
+   conda create -n mrlfads_env python=3.11 -y
    conda activate mrlfads_env
    ```
 
@@ -72,9 +72,20 @@
    > **Note:** `config/` is listed in `.gitignore`, so your local paths are never committed.
    > This step must be done before step 5, because `config` is installed as a package alongside `mrlfads`.
 
-5. Run the setup script (configures compilers and installs Python packages):
+5. Run the setup script:
    ```sh
    bash env.sh
+   ```
+   This installs the pinned package versions from `requirements.txt` and then installs
+   `mrlfads` in editable mode, with the extras for hyperparameter search (Ray Tune) and
+   the tutorials (Jupyter). On Linux inside a conda environment, it also points
+   `torch.compile` at `gcc`/`g++`. To install only the core package instead, run
+   `pip install -e .`; the extras are `[hpsearch]`, `[notebooks]` and `[dev]`.
+
+6. (Optional) Run the tests, which train a tiny model on the CPU for one epoch:
+   ```sh
+   pip install -e ".[dev]"
+   pytest
    ```
 
 <!-- TUTORIAL -->

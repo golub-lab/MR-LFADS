@@ -36,7 +36,6 @@ import torch.nn as nn
 import pytorch_lightning as pl
 
 from itertools import product
-from distutils.dir_util import copy_tree
 from glob import glob
 from datetime import datetime
 from pathlib import Path
@@ -176,7 +175,6 @@ def run(
                 "(ModelCheckpoint dirpath: lightning_checkpoints)."
             )
         if ckpt_path is None:
-            # ckpt_path = max(candidates, key=os.path.getctime) # this is wrong
             def epoch_key(p):
                 stem = Path(p).stem  # e.g. "349-5250"
                 m = re.fullmatch(r"(\d+)-(\d+)", stem)
@@ -200,8 +198,7 @@ def run(
 
     # Training flow
     if train:
-        # Defaults only fill in keys the `trainer:` section of the config leaves out;
-        # anything set in the config (e.g. gradient_clip_val) takes precedence.
+        # Used only for keys that the config's `trainer:` section does not set
         trainer_defaults = dict(
             accelerator="gpu",
             devices="auto",
@@ -281,7 +278,7 @@ def load(
     # Optionally copy the run folder to a writable location (read-only result folders)
     if to_scratch:
         new_dir = os.path.join(path.homepath, 'scratch', foldername)
-        copy_tree(run_dir, new_dir)
+        shutil.copytree(run_dir, new_dir, dirs_exist_ok=True)
         run_dir = new_dir
         config_path = Path(run_dir) / '/'.join(config_path.parts[-2:])
     else:
@@ -359,7 +356,7 @@ def load_from_hpsearch(
     foldername = run_dir.name
     if to_scratch:
         new_dir = os.path.join(path.homepath, 'scratch', foldername)
-        copy_tree(str(run_dir), new_dir)
+        shutil.copytree(str(run_dir), new_dir, dirs_exist_ok=True)
         run_dir = Path(new_dir)
     else:
         pass
