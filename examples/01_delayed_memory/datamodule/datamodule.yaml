@@ -1,4 +1,4 @@
-_target_: mrlfads.datamodules.FixedSplitDataModule
+_target_: mrlfads.datamodules.PresplitDataModule
 
 # Folder under datapath with train.h5, val.h5 and test.h5
 # (written by tutorials/download_data.py)

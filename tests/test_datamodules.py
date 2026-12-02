@@ -1,9 +1,9 @@
-"""BasicDataModule and FixedSplitDataModule on the IRCB '26 delayed-memory files."""
+"""BasicDataModule and PresplitDataModule on the IRCB '26 delayed-memory files."""
 import h5py
 import numpy as np
 
 from conftest import N_TIME
-from mrlfads.datamodules import BasicDataModule, FixedSplitDataModule
+from mrlfads.datamodules import BasicDataModule, PresplitDataModule
 
 AREAS = ["A0", "A1", "A2"]
 
@@ -13,7 +13,7 @@ def _top_std(raw, n):
 
 
 def test_fixed_split_uses_given_splits(data_dir):
-    dm = FixedSplitDataModule(
+    dm = PresplitDataModule(
         filename=data_dir.name, area_names=AREAS, time_dim=N_TIME,
         nn_lim=5, info=["truth-inp"],
     )
@@ -62,7 +62,7 @@ def trial_number(group, hps, offset=0):
 
 def test_info_names_and_custom_functions(data_dir):
     custom = {"name": "trial", "func": "test_datamodules.trial_number", "kwargs": {"offset": 100}}
-    dm = FixedSplitDataModule(filename=data_dir.name, area_names=AREAS, time_dim=N_TIME,
+    dm = PresplitDataModule(filename=data_dir.name, area_names=AREAS, time_dim=N_TIME,
                               info=["truth-inp", custom])
     dm.setup()
     _, info = dm.test_session_datasets[0][7]
@@ -70,7 +70,7 @@ def test_info_names_and_custom_functions(data_dir):
     _, info = dm.train_session_datasets[0][7]
     assert info["trial"] == 107 and "truth-inp" not in info
 
-    dm = FixedSplitDataModule(filename=data_dir.name, area_names=AREAS, time_dim=N_TIME,
+    dm = PresplitDataModule(filename=data_dir.name, area_names=AREAS, time_dim=N_TIME,
                               load_info=False, info=["truth-inp", custom])
     dm.setup()
     assert set(dm.test_session_datasets[0][0][1]) == {"batch"}

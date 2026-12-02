@@ -7,7 +7,7 @@ trial metadata, and flexible session/area configurations.
 Core classes:
     SessionAreaDataset: per-session dataset wrapping area-indexed data
     BasicDataModule: one HDF5 file (data.h5), randomly split into train/validation
-    FixedSplitDataModule: separate train.h5, val.h5 and test.h5 files, used as given
+    PresplitDataModule: separate train.h5, val.h5 and test.h5 files, used as given
 
 The functions below the classes do the actual loading and are shared by both
 DataModules.
@@ -74,7 +74,7 @@ class SessionAreaDataset(Dataset):
 
 
 class _SessionDataModule(pl.LightningDataModule):
-    """Dataloaders shared by BasicDataModule and FixedSplitDataModule: one DataLoader per session."""
+    """Dataloaders shared by BasicDataModule and PresplitDataModule: one DataLoader per session."""
 
     def train_dataloader(self, shuffle=True):
         """Return CombinedLoader with per-session DataLoaders in max_size_cycle mode."""
@@ -204,7 +204,7 @@ class BasicDataModule(_SessionDataModule):
                 self.val_session_indices.append(val_ds.indices)
 
 
-class FixedSplitDataModule(_SessionDataModule):
+class PresplitDataModule(_SessionDataModule):
     """Load data that is already split into train.h5, val.h5 and test.h5.
 
     Unlike BasicDataModule, which randomly splits one data.h5, this uses the given

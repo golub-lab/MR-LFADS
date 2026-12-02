@@ -8,7 +8,7 @@ ground truth, e.g. `truth-inp` (the stimulus to each area) and `message-mesgs`
 (the messages between areas).
 
 The files are saved unchanged as `<datapath>/ircb_<task>_<obs>/{train,val,test}.h5`,
-which `mrlfads.datamodules.FixedSplitDataModule` reads directly.
+which `mrlfads.datamodules.PresplitDataModule` reads directly.
 
 Usage (from the repository root):
     python tutorials/download_data.py delayed_memory
