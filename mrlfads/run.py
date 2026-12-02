@@ -52,6 +52,29 @@ from mrlfads.utils.common_utils import replace_hps_str, flatten_params, find_dir
 OmegaConf.register_new_resolver("eval", eval)
 OmegaConf.register_new_resolver("relpath", lambda p: Path(__file__).parent / ".." / p)
 
+def check_cuda():
+    """Raise a clear error unless PyTorch can run a computation on a CUDA GPU.
+
+    `torch.cuda.is_available()` alone can be True on a machine whose driver cannot
+    actually run kernels, so this also runs one small operation on the GPU.
+    """
+    if not torch.cuda.is_available():
+        raise RuntimeError(
+            "MR-LFADS training needs a CUDA GPU, but PyTorch cannot find one "
+            f"(torch {torch.__version__}, built with CUDA {torch.version.cuda}). "
+            "Check that an NVIDIA GPU and driver are present (`nvidia-smi`) and that the "
+            "installed torch build includes CUDA (a CPU-only build shows CUDA None)."
+        )
+    try:
+        x = torch.ones(8, device="cuda")
+        (x * 2).sum().item()
+    except RuntimeError as err:
+        raise RuntimeError(
+            f"A CUDA GPU was found ({torch.cuda.get_device_name(0)}) but PyTorch could not "
+            f"run a computation on it: {err}. This usually means the NVIDIA driver is too "
+            f"old for the CUDA version torch was built with ({torch.version.cuda})."
+        ) from err
+
 def run(
     config_path: str,              # absolute path for the main config file
     train: bool = True,            # train the model
@@ -94,6 +117,12 @@ def run(
         config = compose(config_name=cfg_name, overrides=overrides_list)
     print('Config path: ', config_path)
     print('Checkpoint path: ', checkpoint_dir)
+
+    # Training runs on a CUDA GPU (the default). Fail early, with a clear message,
+    # if there is none. Setting `trainer.accelerator: cpu` skips this check; CPU
+    # training is only meant for the tests in tests/.
+    if train and config.trainer.get("accelerator", "gpu") in ("gpu", "cuda"):
+        check_cuda()
 
     # Copy all config files (only do so in `train` mode)
     if train:

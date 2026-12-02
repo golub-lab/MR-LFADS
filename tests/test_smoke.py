@@ -11,7 +11,7 @@ from mrlfads.evals import visualization
 
 
 @pytest.fixture(scope="module")
-def trained_run(tmp_path_factory):
+def trained_run(tmp_path_factory, data_file):
     """Train the memory-network example for one epoch; everything is written to a temp dir."""
     from conftest import EXAMPLE_CONFIG, OVERRIDES
 
@@ -60,6 +60,7 @@ def test_nn_lim_keeps_highest_variance_neurons(example_config, overrides, data_f
     """With nn_lim, each area keeps its own top-std neurons, in their original order."""
     import h5py
     import numpy as np
+    from conftest import N_TIME
 
     nn_lim = 5
     overrides.update({"+datamodule.nn_lim": nn_lim, "+datamodule.nn_select": "maximum"})
@@ -71,6 +72,6 @@ def test_nn_lim_keeps_highest_variance_neurons(example_config, overrides, data_f
 
     with h5py.File(data_file, "r") as f:
         for area, data in batch.encod_data.items():
-            raw = f["0"][f"area-{area}"][:]
+            raw = f["0"][f"area-{area}"][:, :N_TIME]  # the datamodule reads time_dim steps
             keep = np.sort(np.argsort(raw.std(axis=(0, 1)))[::-1][:nn_lim])
             np.testing.assert_allclose(np.asarray(data), raw[trial][:, keep], rtol=1e-6)
