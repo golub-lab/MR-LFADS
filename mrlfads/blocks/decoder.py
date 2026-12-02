@@ -9,10 +9,8 @@ Classes:
 - SRDecoder: Single-region decoder with optional controller and generator
 """
 import torch
-import torch.nn.functional as F
 
 from torch import nn
-from torch.autograd.functional import jacobian
 
 from mrlfads.utils.torch_utils import ScaledLinear, NormLinear, GRUCellBase, fanin_normal_init_, POST_STD_OFFSET
 

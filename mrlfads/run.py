@@ -22,28 +22,18 @@ register_toggle
 """
 import os
 import re
-import math
-import time
 import shutil
-import hashlib
-import hydra
 import torch
-import logging
-import warnings
-import functools
 import numpy as np
 import torch.nn as nn
 import pytorch_lightning as pl
 
-from itertools import product
 from glob import glob
-from datetime import datetime
 from pathlib import Path
-from typing import Dict, Any, Optional
-from hydra.utils import call, instantiate
+from hydra.utils import instantiate
 from hydra.core.hydra_config import HydraConfig
 from hydra import compose, initialize_config_dir
-from omegaconf import OmegaConf, open_dict
+from omegaconf import OmegaConf
 
 import config.paths as path
 from mrlfads.utils.torch_utils import check_cuda
@@ -58,7 +48,7 @@ def run(
     train: bool = True,            # train the model
     nested: bool = False,          # if checkpoint dirs are nested, typically happens for hparam searches
     checkpoint_dir: str = None,    # directory that stores checkpoints
-    overrides: dict = {},          # hparam overrides
+    overrides: dict = None,        # hparam overrides
     checkpoint_override: str = None,  # specific checkpoint filename or pattern to load (e.g., "last.ckpt", "349-5250")
     model_overrides: list = None,  # list of (transform_func, kwargs) tuples to modify model before training
     copy_files: bool = True,       # copy config YAMLs to output directory (disable for resume runs)
@@ -90,7 +80,7 @@ def run(
     cfg_name = config_file.stem           # filename without extension, e.g. "main" for main.yaml
 
     # Compose the main config from that directory
-    overrides_list = [f"{k}={v}" for k, v in flatten_params(overrides).items()]
+    overrides_list = [f"{k}={v}" for k, v in flatten_params(overrides or {}).items()]
     with initialize_config_dir(version_base="1.1", config_dir=str(cfg_dir)):
         config = compose(config_name=cfg_name, overrides=overrides_list)
     print('Config path: ', config_path)
@@ -321,8 +311,8 @@ def load_from_hpsearch(
     overrides: dict,
     validate: bool=True,
     to_scratch: bool=False,
-    specified_hps: list = [],
-    derived_hps: list = [],
+    specified_hps: list = None,
+    derived_hps: list = None,
     checkpoint_override: str = None,
 ):
     """
@@ -369,8 +359,8 @@ def load_from_hpsearch(
         pass
 
     # Separate out 'specified' versus 'derived' hps
-    if len(specified_hps) == 0: specified_hps = list(overrides.keys())
-    if len(derived_hps) == 0: derived_hps = list(overrides.keys())
+    if not specified_hps: specified_hps = list(overrides.keys())
+    if not derived_hps: derived_hps = list(overrides.keys())
 
     temp = {k: overrides[k] for k in specified_hps}
     candidates = [

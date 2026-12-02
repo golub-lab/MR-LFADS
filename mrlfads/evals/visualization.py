@@ -18,14 +18,11 @@ plot_anatomy:
     Network diagram showing communication structure weighted by KL divergence.
 """
 
-import io
-import os
 import numpy as np
 import torch
 import torch.nn
 import seaborn as sns
 import networkx as nx
-import pytorch_lightning as pl
 import matplotlib.pyplot as plt
 
 from scipy.ndimage import gaussian_filter1d

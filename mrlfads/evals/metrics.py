@@ -25,22 +25,13 @@ volume:
     Extract communication and inferred-input volumes from model over batch and time.
 """
 
-import os
 import math
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 import numpy as np
-import networkx as nx
-import seaborn as sns
-import matplotlib.cm as cm
-import matplotlib.pyplot as plt
-import matplotlib.gridspec as gridspec
 
-from copy import deepcopy
-from scipy.spatial.distance import cosine, jensenshannon
+from scipy.spatial.distance import cosine
 
-from mrlfads.utils.common_utils import PolyRegression
 
 # ========== Summary metrics ========== #
 
@@ -140,7 +131,7 @@ def poisson_bits_per_spike_summary(model, reduction='mean', sess=0, batches=None
         ic_enc_seq_len = model.hparams.ic_enc_seq_len
         data = model.raw_batch[sess].encod_data[area_name][:, ic_enc_seq_len:]
         hn_idx = model.hparams.hn_indices[area_name][sess]
-        if isinstance(batches, type(None)):
+        if batches is None:
             b_used = list(range(len(data))) # use all batches
         else:
             b_used = batches

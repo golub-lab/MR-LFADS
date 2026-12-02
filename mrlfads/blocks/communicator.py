@@ -10,8 +10,7 @@ import torch
 import torch.nn as nn
 import numpy as np
 from copy import deepcopy
-from omegaconf import OmegaConf
-from mrlfads.utils.torch_utils import LowRankLinear, POST_STD_OFFSET
+from mrlfads.utils.torch_utils import POST_STD_OFFSET
 
 class Communicator(nn.Module):
     """Standard communicator with linear transformation from factors to messages.

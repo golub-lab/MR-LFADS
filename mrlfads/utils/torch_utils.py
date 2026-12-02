@@ -4,9 +4,6 @@ PyTorch neural network layers, distributions, and utilities for MR-LFADS.
 Provides custom implementations of linear layers, recurrent layers (GRU, BiGRU, Transformer),
 probability distributions (Poisson, Gaussian, MultivariateNormal), and training utilities.
 """
-import os
-import gc
-import abc
 import math
 import torch
 import numpy as np
@@ -15,13 +12,8 @@ import torch.nn.functional as F
 
 from collections import OrderedDict
 from torchmetrics import Metric
-from torch.distributions import MultivariateNormal as FullRankMultivariateNormal
-from torch.distributions.transforms import AffineTransform
-from torch.distributions import Independent, Normal, StudentT, kl_divergence
-from torch.optim.lr_scheduler import ReduceLROnPlateau
+from torch.distributions import Independent, Normal, kl_divergence
 
-import config.paths as path
-from mrlfads.utils.common_utils import Batch
 
 
 # ===== Linear Layers ===== #

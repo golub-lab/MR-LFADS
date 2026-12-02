@@ -19,20 +19,17 @@ Reference:
     Interacting Neural Populations." ICML 2025.
     https://arxiv.org/abs/2506.19094 (OpenReview: https://openreview.net/forum?id=O14GjxDAt3)
 """
-import os
 import torch
 import numpy as np
 import pytorch_lightning as pl
 from torch import nn
-from typing import Dict, List, Tuple
 
-import config.paths as path
 from .blocks.encoder import SREncoder, BiEncoder
 from .blocks.decoder import SRDecoder
 from .blocks.communicator import Communicator
 from .blocks.globalvars import EmptyGlobalVar
 from .blocks.processors import CommunicatorProcessor, DecoderProcessor, ReadoutProcessor
-from .utils.common_utils import Batch, SaveVariables, HoldoutNeuron, get_insert_func, HParams, pad_by_index, deep_clone_tensors, CoordinatedDropout
+from .utils.common_utils import Batch, SaveVariables, HoldoutNeuron, HParams, pad_by_index, deep_clone_tensors, CoordinatedDropout
 from .utils.torch_utils import MLPBase, EMAMetric, det
 
 class MRLFADS(pl.LightningModule):
@@ -82,7 +79,7 @@ class MRLFADS(pl.LightningModule):
         dropout_rate: float = 0.3,
         cd_rate: float = None,                                # coordinated dropout
         cell_clip: float = 5.0,
-        hn_indices: dict = {},                                # holdout neuron indices
+        hn_indices: dict = None,                              # holdout neuron indices
         detach_hn = True,
         do_compile: bool = True,                              # use torch.compile
         save_full_output: bool = False,                       # save readout prediction for all sessions
@@ -93,7 +90,7 @@ class MRLFADS(pl.LightningModule):
         
         # For ragged sequences
         ragged: bool = False,
-        ragged_args: dict = {},
+        ragged_args: dict = None,
     ):
         """Initialize the MR-LFADS model with multi-regional configuration."""
         super().__init__()
@@ -105,17 +102,18 @@ class MRLFADS(pl.LightningModule):
                 "do_compile", "save_full_output", "ragged_args",
             ]
         )
-        hps = self.hparams  
+        hps = self.hparams
+        if hps.hn_indices is None: hps.hn_indices = {}
         self.fit_metric = EMAMetric(momentum=0.3) 
         hps.kl_gv_scale = kl_gv_scale
         self.do_compile = do_compile
         self.save_full_output = save_full_output
-        hps.ragged_args = ragged_args
+        hps.ragged_args = ragged_args or {}
 
         # ----- Other Setups ----------------- #
         
         # Build global area (defaults to placeholder `EmptyGlobalVar`)
-        if isinstance(global_area, type(None)): self.global_area = EmptyGlobalVar(hps.areas_params)
+        if global_area is None: self.global_area = EmptyGlobalVar(hps.areas_params)
         else: self.global_area = global_area
         hps.gv_dim = self.global_area.hparams.gv_dim
         
@@ -809,7 +807,7 @@ class MRLFADS(pl.LightningModule):
         else:
             raise ValueError(f"Unknown multi_session_comm_type: {hps.multi_session_comm_type}")
             
-    def _mask_functions(self, data, *args, funcs=[]):
+    def _mask_functions(self, data, *args, funcs=()):
         """Apply a sequence of masking functions to data."""
         for f in funcs:
             data = f(data, *args)

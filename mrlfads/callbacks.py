@@ -43,7 +43,6 @@ GradientNormPlot
     Monitors gradient norms across model components during training.
 """
 
-import io
 import os
 import math
 import time
@@ -53,7 +52,6 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 import pytorch_lightning as pl
-from PIL import Image
 from collections import defaultdict
 from sklearn.decomposition import PCA
 from sklearn.linear_model import LinearRegression
@@ -66,7 +64,6 @@ from tensorboard.backend.event_processing.event_accumulator import EventAccumula
 import mrlfads.utils.visualization_utils as vis
 import mrlfads.utils.dir_utils as nav
 from mrlfads.evals.visualization import plot_anatomy, plot_qc
-from mrlfads.utils.common_utils import batch_smoothing_func
 
 plt.switch_backend("Agg")
 SAVE_DIR = "./graphs"
@@ -122,7 +119,7 @@ class OnEpochEndCalls(pl.Callback):
             
             # run callback according to step_type
             if step_type in callback.run_steps:
-                new_kwargs = callback.run(trainer, pl_module, **kwargs)
+                callback.run(trainer, pl_module, **kwargs)
                 
     def on_train_epoch_end(self, trainer, pl_module):
         self.run(trainer, pl_module, "train")
@@ -148,7 +145,7 @@ class Hooks(pl.Callback):
         for i, callback in enumerate(self.callbacks):
             # run callback according to step_type
             if step_type in callback.run_steps:
-                new_kwargs = callback.run(trainer, pl_module, **kwargs)
+                callback.run(trainer, pl_module, **kwargs)
 
     def on_after_backward(self, trainer, pl_module):
         self.run(trainer, pl_module, "on_after_backward")
@@ -163,8 +160,8 @@ class Log:
     Designed to run first in callback chain so later callbacks can access metrics.
     """
     def __init__(self,
-                 tags: list = [],
-                 run_steps: list = ["train", "valid"]
+                 tags: list = (),
+                 run_steps: list = ("train", "valid")
                 ):
         self.name = "log"
         self.run_steps = run_steps
@@ -205,7 +202,7 @@ class ProctorSummaryPlot:
     Creates 4×2 subplot grid showing learning rate, KL ramp schedules, and per-area
     loss components (reconstruction, holdout, KL divergences, L2 regularization).
     """
-    def __init__(self, log_every_n_epochs=10, run_steps=["valid"]):
+    def __init__(self, log_every_n_epochs=10, run_steps=("valid",)):
         self.name = "proctor_summary_plot"
         self.run_steps = run_steps
         self.log_every_n_epochs = log_every_n_epochs
@@ -221,15 +218,7 @@ class ProctorSummaryPlot:
             for area_name in pl_module.areas: self.corrs[area_name] = []
             return
         
-        # Uses just the first session
-        s = 0
-        
-        # Access hyperparameters
-        hps = pl_module.hparams
-        epochs = np.arange(0, trainer.max_epochs)
         log_metrics = kwargs["metrics"]
-        batches, save_var, outputs = pl_module.current_batch, pl_module.save_var, pl_module.outputs
-        seq_len = hps.seq_len - hps.ic_enc_seq_len
     
         # Create subplots
         n_rows, n_cols = 4, 2
@@ -256,7 +245,6 @@ class ProctorSummaryPlot:
         axes[0][1].set_title("KL Coefficient History")
         axes[0][1].legend()
         
-        num_areas = len(pl_module.areas)
         for ia, (area_name, area) in enumerate(pl_module.areas.items()):
             
             axes[1][0].plot(log_metrics[f"valid/{area_name}/recon"][1:], label=area_name)
@@ -294,7 +282,7 @@ class TimerPlot:
 
     Records elapsed time between epochs and generates timing history plots.
     """
-    def __init__(self, log_every_n_epochs=20, run_steps=["train", "valid"]):
+    def __init__(self, log_every_n_epochs=20, run_steps=("train", "valid")):
         self.name = "timer_plot"
         self.run_steps = run_steps
         self.log_every_n_epochs = log_every_n_epochs
@@ -331,7 +319,7 @@ class InferredRatesPlot:
     Plots raw spikes, smoothed spike trains, and model-predicted rates across trials
     and neurons. By default plots highest-activity neurons; can optionally plot random.
     """
-    def __init__(self, n_samples=3, n_batches=4, log_every_n_epochs=10, plot_first_session=True, smooth=True, plot_random_units=False, run_steps=["valid"]):
+    def __init__(self, n_samples=3, n_batches=4, log_every_n_epochs=10, plot_first_session=True, smooth=True, plot_random_units=False, run_steps=("valid",)):
         self.name = "inferred_rates_plot"
         self.run_steps = run_steps
         self.n_samples = n_samples
@@ -350,7 +338,7 @@ class InferredRatesPlot:
             return
         
         # Get data and session
-        batches, save_var, outputs = pl_module.current_batch, pl_module.save_var, pl_module.outputs
+        batches, outputs = pl_module.current_batch, pl_module.outputs
         if self.plot_first_session: sessions = [0]
         else: sessions = range(len(batches))
         
@@ -419,7 +407,7 @@ class InferredPredsPlot:
     Tests generalization and latent representation quality for unobserved neural activity.
     Only runs if holdout neurons are configured (hn_indices non-empty).
     """
-    def __init__(self, n_samples=4, n_batches=4, log_every_n_epochs=10, plot_first_session=True, smooth=True, plot_random_units=False, run_steps=["valid"]):
+    def __init__(self, n_samples=4, n_batches=4, log_every_n_epochs=10, plot_first_session=True, smooth=True, plot_random_units=False, run_steps=("valid",)):
         self.name = "inferred_preds_plot"
         self.run_steps = run_steps
         self.n_samples = n_samples
@@ -440,7 +428,7 @@ class InferredPredsPlot:
             return
         
         # Get data and session
-        batches, save_var = pl_module.current_batch, pl_module.save_var
+        batches = pl_module.current_batch
         if self.plot_first_session: sessions = [0]
         else: sessions = range(len(batches))
         
@@ -506,7 +494,7 @@ class PSTHPlot:
     Shows condition-averaged activity for smoothed spikes and model reconstructions with
     standard deviation bands. Automatically groups trials by condition from metadata.
     """
-    def __init__(self, n_samples=3, log_every_n_epochs=10, plot_first_session=True, run_steps=["valid"]):
+    def __init__(self, n_samples=3, log_every_n_epochs=10, plot_first_session=True, run_steps=("valid",)):
         self.name = "psth_plot"
         self.run_steps = run_steps
         self.n_samples = n_samples
@@ -520,7 +508,7 @@ class PSTHPlot:
             return
         
         # Get data and outputs
-        batches, save_var, outputs = pl_module.current_batch, pl_module.save_var, pl_module.outputs
+        batches, outputs = pl_module.current_batch, pl_module.outputs
         if self.plot_first_session: sessions = [0]
         else: sessions = range(len(batches))
         
@@ -594,7 +582,7 @@ class CommunicationPSTHPlot:
         var_name: Key of a per-trial variable in the trial metadata (`current_info`),
             used to read the number of trials. Required; depends on your dataset.
     """
-    def __init__(self, var_name, log_every_n_epochs=10, run_steps=["valid"]):
+    def __init__(self, var_name, log_every_n_epochs=10, run_steps=("valid",)):
         self.name = "communication_psth_plot"
         self.run_steps = run_steps
         self.log_every_n_epochs = log_every_n_epochs
@@ -614,9 +602,7 @@ class CommunicationPSTHPlot:
         s = 0
         
         # Get data and outputs
-        batches, save_var = pl_module.current_batch, pl_module.save_var
-        cmap = sns.color_palette("viridis", as_cmap=True)
-        batch = batches[s]
+        save_var = pl_module.save_var
         categories, cond_indices = pl_module.conditions[s]
         
         # Get batch size
@@ -716,7 +702,7 @@ class DecoderPlot:
     """
     def __init__(self,
         log_every_n_epochs: int = 1,
-        run_steps: list = ["valid"],
+        run_steps: list = ("valid",),
         n_batches: int = 4,
     ):
         self.name = "decoder_plot"
@@ -757,7 +743,7 @@ class AnatomyPlot:
     Generates schematic diagrams showing modeled brain areas and communication structure.
     Only runs for multi-area models (num_other_areas > 0).
     """
-    def __init__(self, log_every_n_epochs=10, run_steps=["valid"]):
+    def __init__(self, log_every_n_epochs=10, run_steps=("valid",)):
         self.name = "anatomy_plot"
         self.run_steps = run_steps
         self.log_every_n_epochs = log_every_n_epochs
@@ -781,7 +767,7 @@ class QCPlot:
     Generates diagnostic plots for model quality: BPS metrics for hold-in and holdout
     neurons, channel-wise activity distributions, and reconstruction quality indicators.
     """
-    def __init__(self, log_every_n_epochs=20, run_steps=["valid"]):
+    def __init__(self, log_every_n_epochs=20, run_steps=("valid",)):
         self.name = "qc_plot"
         self.run_steps = run_steps
         self.log_every_n_epochs = log_every_n_epochs
@@ -803,7 +789,7 @@ class ICPlot:
     Diagnostic for assessing IC encoder quality and whether initial conditions
     properly capture trial-specific starting states.
     """
-    def __init__(self, log_every_n_epochs=10, run_steps=["valid"]):
+    def __init__(self, log_every_n_epochs=10, run_steps=("valid",)):
         self.name = "ic_plot"
         self.run_steps = run_steps
         self.log_every_n_epochs = log_every_n_epochs
@@ -814,7 +800,7 @@ class ICPlot:
             return
         
         # Get data
-        batches, save_var = pl_module.current_batch, pl_module.save_var
+        batches = pl_module.current_batch
         batch = batches[0]
         hps = pl_module.hparams
         
@@ -845,7 +831,7 @@ class get_maximum_activity_units:
     Computes mean activity across trials and timesteps, sorts neurons by activity level,
     and stores indices on model instance for consistent visualization neuron selection.
     """
-    def __init__(self, run_steps=["valid"]):
+    def __init__(self, run_steps=("valid",)):
         self.name = "get_maximum_activity_units"
         self.run_steps = run_steps
         self.ran = False
@@ -877,7 +863,7 @@ class get_default_conditions:
     Fallback for datasets without condition metadata. Creates single catch-all condition
     containing all trials, allowing condition-based callbacks to run without modification.
     """
-    def __init__(self, var_name="batch", run_steps=["valid"]):
+    def __init__(self, var_name="batch", run_steps=("valid",)):
         self.name = "default_condition"
         self.run_steps = run_steps
         self.var_name = var_name
@@ -890,7 +876,6 @@ class get_default_conditions:
             self.ran = True
             
         info_dict = pl_module.current_info[0]
-        print(info_dict.keys())
         batch_size = info_dict[self.var_name].shape[0]
         indices = [np.arange(batch_size).astype(int)]
         categories = [0]
@@ -916,7 +901,7 @@ class ComputeInitWeights:
                  var_name: Optional[str],
                  normalize: bool = True,
                  filter_cond: bool = True,
-                 run_steps: list = ["valid"],
+                 run_steps: list = ("valid",),
                 ):
         self.name = "compute_init_weights"
         self.normalize = normalize
@@ -1086,7 +1071,7 @@ class GradientNormCollector:
     Executes after backward pass to capture gradient norms from encoder, decoder, and
     communicator parameters. Stores results on model instance for GradientNormPlot.
     """
-    def __init__(self, collect_every_n_steps=30, run_steps=["on_after_backward"]):
+    def __init__(self, collect_every_n_steps=30, run_steps=("on_after_backward",)):
         self.name = "gradient_norm_collector"
         self.run_steps = run_steps
         self.collect_every_n_steps = collect_every_n_steps
@@ -1135,7 +1120,7 @@ class GradientNormPlot:
     Aggregates per-step gradient norms and generates evolution plots with log-scale y-axis.
     Useful for diagnosing vanishing/exploding gradients and understanding training dynamics.
     """
-    def __init__(self, log_every_n_epochs=5, run_steps=["train"]):
+    def __init__(self, log_every_n_epochs=5, run_steps=("train",)):
         self.name = "gradient_norm_plot"
         self.run_steps = run_steps
         self.log_every_n_epochs = log_every_n_epochs

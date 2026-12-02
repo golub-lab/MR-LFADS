@@ -68,7 +68,7 @@ def common_label(fig, xlabel, ylabel):
     plt.xlabel(xlabel)
     plt.ylabel(ylabel)
     
-def savefig(figname="temp.png", clear=True, close=False, dpi=200, folders=[]):
+def savefig(figname="temp.png", clear=True, close=False, dpi=200, folders=()):
     """Saves figure.
     
     Args:
@@ -135,7 +135,7 @@ def fill_between(mean, std, color, alpha=0.3, ax=None, **kwargs):
 
 # ========== Gifs ========== #
 
-def gen_gif_by_file(foldername, files, stall=5, rm=False, folders=[]):
+def gen_gif_by_file(foldername, files, stall=5, rm=False, folders=()):
     """Generate gifs from `files` in `foldername`, where each image is repeated `stall` times.
     
     Args:
@@ -153,7 +153,7 @@ def gen_gif_by_file(foldername, files, stall=5, rm=False, folders=[]):
     imageio.mimsave(os.path.join(*folders, f"{foldername}.gif"), images, duration=stall)
     if rm: shutil.rmtree(os.path.join(*folders, foldername))
     
-def gen_gif_by_axis(foldername, ax, stall=5, angle1=30, angles=None, rm=False, folders=[]):
+def gen_gif_by_axis(foldername, ax, stall=5, angle1=30, angles=None, rm=False, folders=()):
     """Generate gifs that is the same ``ax`` rotated.
     
     Args:
@@ -225,7 +225,7 @@ def plot_trajectory(trajectories, figname="temp.png", save=True, plot_time=True,
     return ax
 
 def plot_trajectory_gif(
-    trajectories, foldername, angles=None, itvl=10, cmap="viridis", cmap_dict=None, folders=[], rotate=True,
+    trajectories, foldername, angles=None, itvl=10, cmap="viridis", cmap_dict=None, folders=(), rotate=True,
 ):
     """Plot multiple `trajectories` in `ax`, colored, evolving and rotating in time.
     
