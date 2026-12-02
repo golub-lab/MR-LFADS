@@ -27,9 +27,9 @@ EXAMPLE_CONFIG = REPO / "examples" / "01_delayed_memory" / "main.yaml"
 CACHE_DIR = Path(os.environ.get("MRLFADS_TEST_CACHE", Path.home() / ".cache" / "mrlfads"))
 
 sys.path.insert(0, str(REPO / "tutorials"))
-import download_ircb  # noqa: E402
+import download_data  # noqa: E402
 
-DATASET = download_ircb.dataset_name("delayed_memory", "gaussian")
+DATASET = download_data.dataset_name("delayed_memory", "gaussian")
 
 N_TIME = 30  # time steps per trial used by the tests (the data has 200)
 
@@ -75,7 +75,7 @@ def data_dir():
     train.h5 and val.h5 both link to the cached validation split; test.h5 links to
     the cached test split.
     """
-    cached = download_ircb.download("delayed_memory", "gaussian", CACHE_DIR, splits=["val", "test"])
+    cached = download_data.download("delayed_memory", "gaussian", CACHE_DIR, splits=["val", "test"])
     folder = _WORKDIR / "data" / DATASET
     folder.mkdir(parents=True, exist_ok=True)
     for split, source in [("train", "val"), ("val", "val"), ("test", "test")]:

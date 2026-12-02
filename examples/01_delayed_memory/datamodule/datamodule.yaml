@@ -1,7 +1,7 @@
 _target_: mrlfads.datamodules.FixedSplitDataModule
 
 # Folder under datapath with train.h5, val.h5 and test.h5
-# (written by tutorials/download_ircb.py)
+# (written by tutorials/download_data.py)
 filename: ircb_delayed_memory_gaussian
 session_idxs:
     - 0
@@ -13,7 +13,8 @@ area_names:
 
 batch_size: 16
 
-# Ground truth in test.h5, loaded as trial metadata (train.h5 and val.h5 do not have it)
-info_names_override:
+# Trial metadata: the ground truth in test.h5 (train.h5 and val.h5 do not have it)
+load_info: true
+info:
     - truth-inp
     - message-mesgs

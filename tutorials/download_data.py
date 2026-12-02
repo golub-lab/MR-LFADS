@@ -11,8 +11,8 @@ The files are saved unchanged as `<datapath>/ircb_<task>_<obs>/{train,val,test}.
 which `mrlfads.datamodules.FixedSplitDataModule` reads directly.
 
 Usage (from the repository root):
-    python tutorials/download_ircb.py delayed_memory
-    python tutorials/download_ircb.py relay_decision --obs poisson
+    python tutorials/download_data.py delayed_memory
+    python tutorials/download_data.py relay_decision --obs poisson
 """
 import argparse
 import os

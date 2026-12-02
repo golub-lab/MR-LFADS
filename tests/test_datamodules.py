@@ -15,7 +15,7 @@ def _top_std(raw, n):
 def test_fixed_split_uses_given_splits(data_dir):
     dm = FixedSplitDataModule(
         filename=data_dir.name, area_names=AREAS, time_dim=N_TIME,
-        nn_lim=5, info_names_override=["truth-inp"],
+        nn_lim=5, info=["truth-inp"],
     )
     dm.setup()
 
@@ -53,3 +53,24 @@ def test_basic_datamodule_random_split(data_dir):
             raw = f[f"area-{area}"][:, :N_TIME]
             keep = _top_std(raw, 5)
             np.testing.assert_allclose(batch.encod_data[area], raw[subset.indices[0]][:, keep])
+
+
+def trial_number(group, hps, offset=0):
+    """Custom metadata for the test below: each trial's position in the file, plus `offset`."""
+    return np.arange(group["area-A0"].shape[0]) + offset
+
+
+def test_info_names_and_custom_functions(data_dir):
+    custom = {"name": "trial", "func": "test_datamodules.trial_number", "kwargs": {"offset": 100}}
+    dm = FixedSplitDataModule(filename=data_dir.name, area_names=AREAS, time_dim=N_TIME,
+                              info=["truth-inp", custom])
+    dm.setup()
+    _, info = dm.test_session_datasets[0][7]
+    assert info["trial"] == 107 and info["truth-inp"].shape[-1] == 3
+    _, info = dm.train_session_datasets[0][7]
+    assert info["trial"] == 107 and "truth-inp" not in info
+
+    dm = FixedSplitDataModule(filename=data_dir.name, area_names=AREAS, time_dim=N_TIME,
+                              load_info=False, info=["truth-inp", custom])
+    dm.setup()
+    assert set(dm.test_session_datasets[0][0][1]) == {"batch"}
