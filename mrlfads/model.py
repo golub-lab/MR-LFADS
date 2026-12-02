@@ -986,8 +986,7 @@ class SRLFADS(nn.Module):
         """Compute the L2 penalty on recurrent GRU kernels, normalized by their size.
 
         Covers the generator, the controller, and the IC and CI encoder GRUs (as in
-        the paper, only recurrent weights are penalized). The communicator's `l2()`
-        currently returns 0, so communication weights are not penalized.
+        the paper, only recurrent weights are penalized). 
         """
         hps = self.hparams
         
