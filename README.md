@@ -75,7 +75,7 @@
    bash env.sh
    ```
 
-6. (Optional) To run the tutorials, download the example dataset, the Delayed-Memory
+6. (Optional) To run the tutorials or test (step 7 below), download the example dataset, the Delayed-Memory
    task from the
    [IRCB '26 benchmark](https://huggingface.co/datasets/ircb/IRCB-26) (about 1.3 GB):
    ```sh
@@ -87,10 +87,10 @@
    pip install -e ".[dev]"
    pytest
    ```
-   The tests download the validation split of the Delayed-Memory task (about 130 MB,
-   cached in `~/.cache/mrlfads`) and train the example model on it for one epoch. On a
-   machine with a CUDA GPU, they also check that training runs on the GPU. (They train
-   on the CPU as well, which is only meant for testing; real training needs a GPU.)
+   The tests download the validation split of the Delayed-Memory task and train the
+   example model on it for one epoch. On a machine with a CUDA GPU, they also check
+   that training runs on the GPU. (They train on the CPU as well, which is only meant
+   for testing; real training needs a GPU.)
 
 <!-- TUTORIAL -->
 ## Tutorial
