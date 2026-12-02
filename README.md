@@ -69,27 +69,18 @@
    datapath = "/absolute/path/to/data"       # directory for datasets
    resultpath = "/absolute/path/to/results"  # directory for training outputs
    ```
-   > **Note:** `config/` is listed in `.gitignore`, so your local paths are never committed.
-   > This step must be done before step 5, because `config` is installed as a package alongside `mrlfads`.
 
 5. Run the setup script:
    ```sh
    bash env.sh
    ```
-   This installs the pinned package versions from `requirements.txt` and then installs
-   `mrlfads` in editable mode, with the extras for hyperparameter search (Ray Tune) and
-   the tutorials (Jupyter). On Linux inside a conda environment, it also points
-   `torch.compile` at `gcc`/`g++`. To install only the core package instead, run
-   `pip install -e .`; the extras are `[hpsearch]`, `[notebooks]` and `[dev]`.
 
-6. Download the example dataset, the Delayed-Memory task from the
+6. (Optional) To run the tests (step 7) or the tutorials, download the example dataset,
+   the Delayed-Memory task from the
    [IRCB '26 benchmark](https://huggingface.co/datasets/ircb/IRCB-26) (about 1.3 GB):
    ```sh
    python -m mrlfads.download delayed_memory
    ```
-   This writes `ircb_delayed_memory_gaussian/` (for fitting) and
-   `ircb_delayed_memory_gaussian_test/` (test trials with the ground truth) under your
-   `datapath`. The tutorials use both.
 
 7. (Optional) Run the tests:
    ```sh
