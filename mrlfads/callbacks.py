@@ -47,6 +47,7 @@ import io
 import os
 import math
 import time
+from typing import Optional
 import seaborn as sns
 import matplotlib.pyplot as plt
 import numpy as np
@@ -588,8 +589,12 @@ class CommunicationPSTHPlot:
 
     Shows condition-averaged trajectories of controller inputs (CO), communication (COM),
     and KL divergences. Only runs for multi-area models (num_other_areas > 0).
+
+    Args:
+        var_name: Key of a per-trial variable in the trial metadata (`current_info`),
+            used to read the number of trials. Required; depends on your dataset.
     """
-    def __init__(self, log_every_n_epochs=10, var_name="fix", run_steps=["valid"]):
+    def __init__(self, var_name, log_every_n_epochs=10, run_steps=["valid"]):
         self.name = "communication_psth_plot"
         self.run_steps = run_steps
         self.log_every_n_epochs = log_every_n_epochs
@@ -901,12 +906,17 @@ class ComputeInitWeights:
     model starts with weights approximating major modes of population activity. For
     dimensions beyond PCA components, initializes with small random values scaled by PCA
     statistics. Handles zero-neuron areas by creating empty tensors that preserve shapes.
+
+    Args:
+        var_name: Key of the per-trial condition label in the trial metadata, used to
+            group trials into conditions for the PSTHs. Required; depends on your
+            dataset. Pass None to treat all trials as one condition.
     """
     def __init__(self,
+                 var_name: Optional[str],
                  normalize: bool = True,
                  filter_cond: bool = True,
                  run_steps: list = ["valid"],
-                 var_name: str = "instruction_outcome",
                 ):
         self.name = "compute_init_weights"
         self.normalize = normalize
