@@ -21,7 +21,6 @@ from torch.distributions import Independent, Normal, StudentT, kl_divergence
 from torch.optim.lr_scheduler import ReduceLROnPlateau
 
 import config.paths as path
-from mrlfads.run import load
 from mrlfads.utils.common_utils import Batch
 
 
@@ -326,6 +325,32 @@ class BiGRUBase(nn.Module):
         output = torch.cat([output_fwd, output_bwd], dim=2)
         h_n = torch.stack([hn_fwd, hn_bwd])
         return output, h_n
+
+# ===== Device ===== #
+
+def check_cuda():
+    """Raise a clear error unless PyTorch can run a computation on a CUDA GPU.
+
+    `torch.cuda.is_available()` alone can be True on a machine whose driver cannot
+    actually run kernels, so this also runs one small operation on the GPU.
+    """
+    if not torch.cuda.is_available():
+        raise RuntimeError(
+            "MR-LFADS training needs a CUDA GPU, but PyTorch cannot find one "
+            f"(torch {torch.__version__}, built with CUDA {torch.version.cuda}). "
+            "Check that an NVIDIA GPU and driver are present (`nvidia-smi`) and that the "
+            "installed torch build includes CUDA (a CPU-only build shows CUDA None)."
+        )
+    try:
+        x = torch.ones(8, device="cuda")
+        (x * 2).sum().item()
+    except RuntimeError as err:
+        raise RuntimeError(
+            f"A CUDA GPU was found ({torch.cuda.get_device_name(0)}) but PyTorch could not "
+            f"run a computation on it: {err}. This usually means the NVIDIA driver is too "
+            f"old for the CUDA version torch was built with ({torch.version.cuda})."
+        ) from err
+
 
 # ===== Distributions ===== #
 

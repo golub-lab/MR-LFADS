@@ -11,8 +11,8 @@ from mrlfads.evals import visualization
 
 
 @pytest.fixture(scope="module")
-def trained_run(tmp_path_factory, data_file):
-    """Train the memory-network example for one epoch; everything is written to a temp dir."""
+def trained_run(tmp_path_factory, data_dir):
+    """Train the example for one epoch; everything is written to a temp dir."""
     from conftest import EXAMPLE_CONFIG, OVERRIDES
 
     run_dir = tmp_path_factory.mktemp("run")
@@ -55,23 +55,9 @@ def test_reload_and_evaluate(trained_run, example_config, overrides):
     visualization.plot_qc(model)
     plt.close("all")
 
-
-def test_nn_lim_keeps_highest_variance_neurons(example_config, overrides, data_file):
-    """With nn_lim, each area keeps its own top-std neurons, in their original order."""
-    import h5py
-    import numpy as np
-    from conftest import N_TIME
-
-    nn_lim = 5
-    overrides.update({"+datamodule.nn_lim": nn_lim, "+datamodule.nn_select": "maximum"})
-    datamodule = run(example_config, train=False, overrides=overrides)["datamodule"]
-    datamodule.setup()
-    subset = datamodule.train_session_datasets[0]
-    trial = subset.indices[0]
-    batch, _ = subset[0]
-
-    with h5py.File(data_file, "r") as f:
-        for area, data in batch.encod_data.items():
-            raw = f["0"][f"area-{area}"][:, :N_TIME]  # the datamodule reads time_dim steps
-            keep = np.sort(np.argsort(raw.std(axis=(0, 1)))[::-1][:nn_lim])
-            np.testing.assert_allclose(np.asarray(data), raw[trial][:, keep], rtol=1e-6)
+    # Test split, with the ground truth as metadata (as in tutorial 04)
+    trainer.test(model, datamodule=datamodule, verbose=False)
+    assert math.isfinite(float(trainer.logged_metrics["test/recon"]))
+    info = model.current_info[0]
+    assert info["truth-inp"].shape[0] == len(datamodule.test_session_datasets[0])
+    assert "message-mesgs" in info

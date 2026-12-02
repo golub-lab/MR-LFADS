@@ -555,8 +555,8 @@ class MRLFADS(pl.LightningModule):
             mr_loss += sr_loss
             mr_r2 += r2
             
-            # Log area-speific information when on validation
-            if step_type == "valid":
+            # Log area-specific information on validation and test
+            if step_type in ("valid", "test"):
                 area_metrics = {
                     f"{step_type}/{area_name}/recon": recon.detach(),
                     f"{step_type}/{area_name}/l2": l2.detach(),
@@ -620,6 +620,10 @@ class MRLFADS(pl.LightningModule):
     def validation_step(self, batch, batch_idx):
         """Validation step wrapper."""
         return self._shared_step(batch, batch_idx, "valid")
+
+    def test_step(self, batch, batch_idx):
+        """Test step wrapper (metrics are logged under `test/`)."""
+        return self._shared_step(batch, batch_idx, "test")
 
     def predict_step(self, batch, batch_idx, sample=False):
         """Prediction step wrapper."""

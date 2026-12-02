@@ -46,34 +46,12 @@ from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf, open_dict
 
 import config.paths as path
+from mrlfads.utils.torch_utils import check_cuda
 from mrlfads.utils.common_utils import replace_hps_str, flatten_params, find_directories, extract_numbers_after_equal, dir_matches_overrides
 
 # Resolvers for reading config files
 OmegaConf.register_new_resolver("eval", eval)
 OmegaConf.register_new_resolver("relpath", lambda p: Path(__file__).parent / ".." / p)
-
-def check_cuda():
-    """Raise a clear error unless PyTorch can run a computation on a CUDA GPU.
-
-    `torch.cuda.is_available()` alone can be True on a machine whose driver cannot
-    actually run kernels, so this also runs one small operation on the GPU.
-    """
-    if not torch.cuda.is_available():
-        raise RuntimeError(
-            "MR-LFADS training needs a CUDA GPU, but PyTorch cannot find one "
-            f"(torch {torch.__version__}, built with CUDA {torch.version.cuda}). "
-            "Check that an NVIDIA GPU and driver are present (`nvidia-smi`) and that the "
-            "installed torch build includes CUDA (a CPU-only build shows CUDA None)."
-        )
-    try:
-        x = torch.ones(8, device="cuda")
-        (x * 2).sum().item()
-    except RuntimeError as err:
-        raise RuntimeError(
-            f"A CUDA GPU was found ({torch.cuda.get_device_name(0)}) but PyTorch could not "
-            f"run a computation on it: {err}. This usually means the NVIDIA driver is too "
-            f"old for the CUDA version torch was built with ({torch.version.cuda})."
-        ) from err
 
 def run(
     config_path: str,              # absolute path for the main config file

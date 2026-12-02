@@ -79,7 +79,7 @@
    task from the
    [IRCB '26 benchmark](https://huggingface.co/datasets/ircb/IRCB-26) (about 1.3 GB):
    ```sh
-   python -m mrlfads.download delayed_memory
+   python tutorials/download_ircb.py delayed_memory
    ```
 
 7. (Optional) Run the tests:

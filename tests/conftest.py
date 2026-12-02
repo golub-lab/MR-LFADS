@@ -2,8 +2,9 @@
 
 The tests train the example in examples/01_delayed_memory on the delayed-memory
 task from the IRCB '26 benchmark (https://huggingface.co/datasets/ircb/IRCB-26).
-To keep the download small, only its validation split is used (about 130 MB). It
-is downloaded once into `$MRLFADS_TEST_CACHE` (default `~/.cache/mrlfads`) and
+To keep the download small, the tests use its validation and test splits (about
+250 MB), with the validation split also standing in for the training split. They
+are downloaded once into `$MRLFADS_TEST_CACHE` (default `~/.cache/mrlfads`) and
 reused afterwards.
 
 mrlfads reads its data and result folders from `config/paths.py`, which each user
@@ -24,13 +25,15 @@ os.environ.setdefault("MPLBACKEND", "Agg")
 REPO = Path(__file__).resolve().parents[1]
 EXAMPLE_CONFIG = REPO / "examples" / "01_delayed_memory" / "main.yaml"
 CACHE_DIR = Path(os.environ.get("MRLFADS_TEST_CACHE", Path.home() / ".cache" / "mrlfads"))
-from mrlfads.download import dataset_name  # noqa: E402  (does not import config.paths)
 
-DATASET = dataset_name("delayed_memory", "gaussian")
+sys.path.insert(0, str(REPO / "tutorials"))
+import download_ircb  # noqa: E402
+
+DATASET = download_ircb.dataset_name("delayed_memory", "gaussian")
 
 N_TIME = 30  # time steps per trial used by the tests (the data has 200)
 
-# Small, fast settings for the memory-network example config. Training on the CPU
+# Small, fast settings for the example config. Training on the CPU
 # is only meant for these tests; real training needs a CUDA GPU.
 OVERRIDES = {
     "+datamodule.time_dim": N_TIME,
@@ -66,15 +69,18 @@ def pytest_sessionfinish(session, exitstatus):
 
 
 @pytest.fixture(scope="session")
-def data_file():
-    """data.h5 for the delayed-memory task (validation split), in the temp datapath."""
-    from mrlfads.download import download
+def data_dir():
+    """The example dataset folder (train.h5, val.h5, test.h5) in the temp datapath.
 
-    return download(
-        "delayed_memory", obs="gaussian", splits=["val"],
-        out_dir=_WORKDIR / "data" / DATASET,
-        cache_dir=CACHE_DIR,
-    )
+    train.h5 and val.h5 both link to the cached validation split; test.h5 links to
+    the cached test split.
+    """
+    cached = download_ircb.download("delayed_memory", "gaussian", CACHE_DIR, splits=["val", "test"])
+    folder = _WORKDIR / "data" / DATASET
+    folder.mkdir(parents=True, exist_ok=True)
+    for split, source in [("train", "val"), ("val", "val"), ("test", "test")]:
+        (folder / f"{split}.h5").symlink_to(cached / f"{source}.h5")
+    return folder
 
 
 @pytest.fixture

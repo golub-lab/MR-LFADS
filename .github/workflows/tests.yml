@@ -25,6 +25,6 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/mrlfads
-          key: ircb26-delayed-memory-gaussian-val
+          key: ircb26-delayed-memory-gaussian-val-test
       - name: Run tests (CPU; GPU tests are skipped)
         run: pytest -q

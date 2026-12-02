@@ -4,7 +4,8 @@ import math
 import pytest
 import torch
 
-from mrlfads.run import run, check_cuda
+from mrlfads.run import run
+from mrlfads.utils.torch_utils import check_cuda
 
 needs_gpu = pytest.mark.skipif(not torch.cuda.is_available(), reason="no CUDA GPU")
 
@@ -26,7 +27,7 @@ def test_check_cuda_passes():
 
 
 @needs_gpu
-def test_train_one_epoch_on_gpu(example_config, overrides, data_file, tmp_path, monkeypatch):
+def test_train_one_epoch_on_gpu(example_config, overrides, data_dir, tmp_path, monkeypatch):
     """One epoch on the GPU, as in real training (checks the CUDA install end to end)."""
     monkeypatch.chdir(tmp_path)
     overrides.pop("+trainer.accelerator")
