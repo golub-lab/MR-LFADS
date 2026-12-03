@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+message: "If you use MR-LFADS, please cite the paper below."
+title: "MR-LFADS: Multi-Region Latent Factor Analysis via Dynamical Systems"
+type: software
+repository-code: "https://github.com/golub-lab/MR-LFADS"
+authors:
+  - family-names: Liu
+    given-names: Belle
+preferred-citation:
+  type: conference-paper
+  title: "Accurate Identification of Communication Between Multiple Interacting Neural Populations"
+  authors:
+    - family-names: Liu
+      given-names: Belle
+    - family-names: Sacks
+      given-names: Jacob
+    - family-names: Golub
+      given-names: Matthew D.
+  collection-title: "Proceedings of the 42nd International Conference on Machine Learning"
+  collection-type: proceedings
+  conference:
+    name: "International Conference on Machine Learning (ICML)"
+  publisher:
+    name: "PMLR"
+  volume: 267
+  year: 2025
+  url: "https://arxiv.org/abs/2506.19094"

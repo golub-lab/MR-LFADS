@@ -8,6 +8,9 @@
   <a href="https://arxiv.org/abs/2506.19094">
     <img src="https://img.shields.io/badge/Publication-Our%20ICML%202025%20paper-blue?style=for-the-badge" alt="Publication">
   </a>
+  <a href="https://github.com/golub-lab/MR-LFADS/actions/workflows/tests.yml">
+    <img src="https://github.com/golub-lab/MR-LFADS/actions/workflows/tests.yml/badge.svg" alt="Tests">
+  </a>
 </p>
 
 <!-- TABLE OF CONTENTS -->
@@ -27,6 +30,9 @@
 
 > **Requirement:** A CUDA-capable GPU is required to train MR-LFADS.  
 > CPU-only execution is not supported for training.
+>
+> **Tested versions:** Python 3.10–3.11, PyTorch 2.1.2 and PyTorch Lightning 2.1.4 (pinned in `requirements.txt`).
+> PyTorch 2.1 supports GPUs up to the Hopper generation (e.g. H100); newer GPUs (e.g. RTX 50-series, B200) need a newer PyTorch, which MR-LFADS has not been tested with.
 
 1. Clone the repository:
    ```sh
@@ -95,7 +101,12 @@
 <!-- TUTORIAL -->
 ## Tutorial
 
-See `tutorials/` for step-by-step instructions on how to prepare your dataset, configurate the MR-LFADS model, and perform inference on the trained model.
+See `tutorials/` for step-by-step instructions:
+
+1. `01_Setup.ipynb`: configure and train MR-LFADS on the Delayed-Memory example task.
+2. `02_Dataset_Preparation.ipynb`: format your own dataset for the MR-LFADS datamodules.
+3. `03_Hyperparameter_Search.ipynb`: the recommended hyperparameter search pipeline.
+4. `04_Model_Evaluation.ipynb`: evaluate a trained model's fit, inferred connectivity and communication.
 
 <!-- LICENSE -->
 ## License
