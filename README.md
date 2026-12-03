@@ -5,12 +5,8 @@
   Neural recording technologies now enable simultaneous recording of population activity across many brain regions, motivating the development of data-driven models of communication between brain regions. However, existing models can struggle to disentangle the sources that influence recorded neural populations, leading to inaccurate portraits of inter-regional communication. Here, we introduce Multi-Region Latent Factor Analysis via Dynamical Systems (MR-LFADS), a sequential variational autoencoder designed to disentangle inter-regional communication, inputs from unobserved regions, and local neural population dynamics. In our paper [1], we showed that MR-LFADS outperforms existing approaches at identifying communication across dozens of simulations of task-trained multi-region networks. We also showed that, when applied to large-scale electrophysiology, MR-LFADS predicts brain-wide effects of circuit perturbations that were held out during model fitting. These validations on synthetic and real neural data position MR-LFADS as a promising tool for discovering principles of brain-wide information processing.
 
 <p align="center">
-  <a href="https://arxiv.org/abs/2506.19094">
-    <img src="https://img.shields.io/badge/Publication-Our%20ICML%202025%20paper-blue?style=for-the-badge" alt="Publication">
-  </a>
-  <a href="https://github.com/golub-lab/MR-LFADS/actions/workflows/tests.yml">
-    <img src="https://github.com/golub-lab/MR-LFADS/actions/workflows/tests.yml/badge.svg" alt="Tests">
-  </a>
+  <a href="https://arxiv.org/abs/2506.19094"><img src="https://img.shields.io/badge/Publication-Our%20ICML%202025%20paper-blue?style=for-the-badge" alt="Publication"></a>
+  <a href="https://github.com/golub-lab/MR-LFADS/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/golub-lab/MR-LFADS/tests.yml?branch=main&style=for-the-badge&label=tests" alt="Tests"></a>
 </p>
 
 <!-- TABLE OF CONTENTS -->
