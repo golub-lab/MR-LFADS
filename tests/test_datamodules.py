@@ -1,9 +1,9 @@
-"""BasicDataModule and PresplitDataModule on the IRCB '26 delayed-memory files."""
+"""RandomSplitDataModule and PresplitDataModule on the IRCB '26 delayed-memory files."""
 import h5py
 import numpy as np
 
 from conftest import N_TIME
-from mrlfads.datamodules import BasicDataModule, PresplitDataModule
+from mrlfads.datamodules import RandomSplitDataModule, PresplitDataModule
 
 AREAS = ["A0", "A1", "A2"]
 
@@ -34,13 +34,13 @@ def test_fixed_split_uses_given_splits(data_dir):
     assert "truth-inp" not in dm.train_session_datasets[0][0][1]
 
 
-def test_basic_datamodule_random_split(data_dir):
-    folder = data_dir.parent / "basic_from_val"
+def test_random_split_datamodule(data_dir):
+    folder = data_dir.parent / "random_from_val"
     folder.mkdir(exist_ok=True)
     if not (folder / "data.h5").exists():
         (folder / "data.h5").symlink_to(data_dir / "val.h5")
 
-    dm = BasicDataModule(filename=folder.name, area_names=AREAS, time_dim=N_TIME, nn_lim=5)
+    dm = RandomSplitDataModule(filename=folder.name, area_names=AREAS, time_dim=N_TIME, nn_lim=5)
     dm.setup()
     n_train, n_val = len(dm.train_session_datasets[0]), len(dm.val_session_datasets[0])
 

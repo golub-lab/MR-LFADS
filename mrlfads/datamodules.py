@@ -6,7 +6,7 @@ trial metadata, and flexible session/area configurations.
 
 Core classes:
     SessionAreaDataset: per-session dataset wrapping area-indexed data
-    BasicDataModule: one HDF5 file (data.h5), randomly split into train/validation
+    RandomSplitDataModule: one HDF5 file (data.h5), randomly split into train/validation
     PresplitDataModule: separate train.h5, val.h5 and test.h5 files, used as given
 
 The functions below the classes do the actual loading and are shared by both
@@ -74,7 +74,7 @@ class SessionAreaDataset(Dataset):
 
 
 class _SessionDataModule(pl.LightningDataModule):
-    """Dataloaders shared by BasicDataModule and PresplitDataModule: one DataLoader per session."""
+    """Dataloaders shared by RandomSplitDataModule and PresplitDataModule: one DataLoader per session."""
 
     def train_dataloader(self, shuffle=True):
         """Return CombinedLoader with per-session DataLoaders in max_size_cycle mode."""
@@ -109,7 +109,7 @@ class _SessionDataModule(pl.LightningDataModule):
         return CombinedLoader(dataloaders, mode="max_size_cycle")
 
 
-class BasicDataModule(_SessionDataModule):
+class RandomSplitDataModule(_SessionDataModule):
     """Load multi-area neural data from a single HDF5 file with random splits.
 
     Reads session-based neural datasets organized by brain area, applies train/validation
@@ -204,10 +204,14 @@ class BasicDataModule(_SessionDataModule):
                 self.val_session_indices.append(val_ds.indices)
 
 
+# Former name, kept so existing configs still work
+BasicDataModule = RandomSplitDataModule
+
+
 class PresplitDataModule(_SessionDataModule):
     """Load data that is already split into train.h5, val.h5 and test.h5.
 
-    Unlike BasicDataModule, which randomly splits one data.h5, this uses the given
+    Unlike RandomSplitDataModule, which randomly splits one data.h5, this uses the given
     splits as they are: train.h5 for fitting, val.h5 for validation, and test.h5 (if
     present) for `trainer.test`. Use it for benchmarks that define their own splits,
     such as IRCB '26.
@@ -218,12 +222,12 @@ class PresplitDataModule(_SessionDataModule):
         ├── val.h5
         └── test.h5  (optional)
 
-    Each file has the same structure as BasicDataModule's data.h5. A single-session
+    Each file has the same structure as RandomSplitDataModule's data.h5. A single-session
     file may also keep its `area-*` datasets at the root, as the IRCB '26 files do.
     Neurons selected with nn_lim / nn_mask_dict are chosen on the training split and
     the same neurons are used for validation and test.
 
-    Trial metadata works as in BasicDataModule. A dataset named in `info` that a
+    Trial metadata works as in RandomSplitDataModule. A dataset named in `info` that a
     split does not have (e.g. ground truth only in test.h5) is skipped for that split.
     """
 
@@ -251,7 +255,7 @@ class PresplitDataModule(_SessionDataModule):
 
         # ----- others ------------------------------- #
         load_info: bool = True,                    # Load trial metadata
-        info: list = None,                         # Metadata to load (None = every dataset of type "info"); see BasicDataModule
+        info: list = None,                         # Metadata to load (None = every dataset of type "info"); see RandomSplitDataModule
         use_photostim: bool = False,               # Load photostim inputs from 'inputs-{area}' datasets
         photostim_areas: list = (),                # Areas receiving photostim (empty = all areas)
     ):
@@ -263,7 +267,7 @@ class PresplitDataModule(_SessionDataModule):
         resolve_sessions(hps)
         folder = os.path.join(hps.datapath, str(hps.filename))
 
-        # Each split is wrapped in a full-range Subset, like BasicDataModule's random
+        # Each split is wrapped in a full-range Subset, like RandomSplitDataModule's random
         # splits, so code that reads `.indices` / `.dataset` works with both.
         neurons = {}
         splits = {}
@@ -347,7 +351,7 @@ def select_neurons(arr, area_label, hps):
 def read_info(group, hps):
     """Read the trial metadata of one session, as {name: per-trial array or list}.
 
-    See BasicDataModule for the `load_info` and `info` options. With ragged trials,
+    See RandomSplitDataModule for the `load_info` and `info` options. With ragged trials,
     the trial-length dataset (`ragged_args['ragged_info_name']`) is always loaded.
     """
     entries = []

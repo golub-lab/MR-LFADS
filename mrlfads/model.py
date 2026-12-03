@@ -150,8 +150,6 @@ class MRLFADS(pl.LightningModule):
         # Concatenate external inputs
         ext_inputs = []
         for ia, (area_name, area) in enumerate(self.areas.items()):
-            ahps = area.hparams
-            
             temp = []
             for s in sessions:
                 if area_name in batch[s].ext_input.keys():
@@ -166,7 +164,6 @@ class MRLFADS(pl.LightningModule):
         # Build area data dict first (before global encoder)
         area_data_dict = {} # store data processed by readin
         for ia, (area_name, area) in enumerate(self.areas.items()):
-            ahps = area.hparams
             data = torch.cat([area.readin[s](batch[s].encod_data[area_name].float()) for s in sessions])
             area_data_dict[area_name] = data
         
