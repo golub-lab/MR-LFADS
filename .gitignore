@@ -137,3 +137,6 @@ dmypy.json
 /scratch
 /runs
 /config
+
+# macOS
+.DS_Store
